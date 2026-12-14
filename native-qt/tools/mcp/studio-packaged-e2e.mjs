@@ -6,7 +6,8 @@ import {writeFile,stat} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import path from 'node:path';
-const [packageRoot,discovery,report]=process.argv.slice(2);
+const [packageRoot,discovery,report,playbackCount]=process.argv.slice(2);
+const hasPlayback=playbackCount!=='0';
 const client=new Client({name:'studio-packaged-e2e',version:'1.0'});
 const transport=new StdioClientTransport({command:process.execPath,args:[path.join(packageRoot,'tools/mcp/studio-mcp.mjs')],stderr:'pipe'});
 async function call(name,args={}){
@@ -65,13 +66,24 @@ try {
   if(!monitoring.refreshing)break;
   await new Promise(resolve=>setTimeout(resolve,100));
  }
- assert(!monitoring.refreshing);assert(monitoring.devices.some(d=>d.id==='default'&&d.available));
+ assert(!monitoring.refreshing);
+ assert.equal(monitoring.devices.some(d=>d.id==='default'&&d.available),hasPlayback);
  const missingOutput=await client.callTool({name:'desktop_studio_monitor_set',arguments:{device:'qa-missing-endpoint'}});assert(missingOutput.isError);
  const invalidMonitorGain=await client.callTool({name:'desktop_studio_monitor_set',arguments:{gain:2}});assert(invalidMonitorGain.isError);
- await call('monitor_set',{device:'default',gain:.37,enabled:true});
- await new Promise(resolve=>setTimeout(resolve,1200));
- monitoring=(await call('status')).structuredContent.monitor;
- assert(monitoring.enabled);assert.equal(monitoring.device,'default');assert(Math.abs(monitoring.gain-.37)<.001);
+ if(hasPlayback){
+  await call('monitor_set',{device:'default',gain:.37,enabled:true});
+  await new Promise(resolve=>setTimeout(resolve,1200));
+  monitoring=(await call('status')).structuredContent.monitor;
+  assert(monitoring.enabled);assert.equal(monitoring.device,'default');assert(Math.abs(monitoring.gain-.37)<.001);
+ }else{
+  assert(monitoring.devices.every(d=>!d.available));
+  for(const args of [{enabled:true},{device:'default',enabled:true}]){
+   assert((await client.callTool({name:'desktop_studio_monitor_set',arguments:args})).isError);
+  }
+  await call('monitor_set',{gain:.37});
+  monitoring=(await call('status')).structuredContent.monitor;
+  assert(!monitoring.enabled);assert(Math.abs(monitoring.gain-.37)<.001);
+ }
  await call('monitor_set',{enabled:false});assert(!(await call('status')).structuredContent.monitor.enabled);
  const added=(await call('scene_add',{name:'MCP blue',background:'#1234d0'})).structuredContent;
  assert(added.id);
@@ -91,5 +103,5 @@ try {
  const resource=await client.readResource({uri:'studio://state'});assert(JSON.parse(resource.contents[0].text).scenes.some(s=>s.id===added.id));
  await call('scene_select',{id:state.preview});await call('scene_remove',{id:added.id});
  const invalid=await client.callTool({name:'desktop_studio_audio_set',arguments:{source:'missing',gain:100}});assert(invalid.isError);
- await writeFile(path.join(report,'mcp.json'),JSON.stringify({tools:listed.tools.length,imageBytes:pixels.length,resource:true,invalidRejected:true,monitorDeviceAndGain:true,monitorRefresh:true,missingMonitorRejected:true,portraitPresetsAndScreenshot:true,invalidFormatRejected:true,guestAndProductionControls:true,audioChannelRouting:true,typedRecordingArrays:true,separateRecordingsDecoded:true,invalidAndDuplicateArraysRejected:true,localOutputsControl:true},null,2));
+ await writeFile(path.join(report,'mcp.json'),JSON.stringify({tools:listed.tools.length,imageBytes:pixels.length,resource:true,invalidRejected:true,monitorDeviceAndGain:hasPlayback,unavailableMonitorRejected:!hasPlayback,monitorRefresh:true,missingMonitorRejected:true,portraitPresetsAndScreenshot:true,invalidFormatRejected:true,guestAndProductionControls:true,audioChannelRouting:true,typedRecordingArrays:true,separateRecordingsDecoded:true,invalidAndDuplicateArraysRejected:true,localOutputsControl:true},null,2));
 } finally { await client.close(); }

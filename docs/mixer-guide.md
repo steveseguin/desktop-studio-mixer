@@ -37,6 +37,30 @@ Camera changes apply immediately, including to Program. **Apply capture mode** b
 
 The same menu offers **Collect show and assets...**: choose a new folder, and Studio copies local image/media files alongside a show with relative paths. The folder appears only after every copy succeeds. **Relink missing assets from folder...** matches exact filenames in the selected folder; it does not search recursively. Ordinary snapshot exports retain absolute references for assets outside their folder. Collections do not copy browser content, live devices or online services. Show files and backups include private source URLs and invitation links.
 
+## Import VDO.Ninja layouts
+
+![Eight scenes exported from Mixer, with numbered diagrams and four editable slot assignments](mixer-layout-import.png)
+
+1. In [VDO.Ninja Mixer](https://vdo.ninja/mixer.html), use **Mixer Settings → Export all scenes and settings to disk**. For one layout you can also copy its JSON, URL-encoded JSON, Base64 or **Layout URL**. A director invitation by itself has no layout. [Live Studio](https://vdo.ninja/studio/) can export a template after you add guests or samples and choose a fixed layout.
+2. In Desktop Studio, choose **Scenes → Import layouts...**. Choose the JSON file or paste the layout and click **Preview layouts**.
+3. Check the scenes you want. Match the numbered boxes to your existing video sources. Each source can appear once per scene. **New placeholder** gives you a numbered title card. Select that card in Sources and choose **Edit source** to change its type to a camera, window, picture, video, browser or Spout feed across all imported scenes using that slot.
+4. Choose **Import scenes**. This appends scenes without selecting them. Undo reverses the whole import. Turn on **Studio mode** before selecting a scene if you want to preview it privately. Check picture and audio before **Take**.
+
+Desktop Studio reads geometry, stacking order, Fit/Fill, crop and available scene names. Sparse slot numbers are preserved. Combined layouts use their boxes and slot numbers. Repeated slots within one scene receive unused numbers. The importer skips empty and automatic Live Studio scenes. Session files supply the reference size for pixel coordinates when present. For a standalone pixel layout, choose the original canvas size under **Video** first. Crop maps to native source crop and can differ when the source aspect ratio changes.
+
+The importer ignores guest identities, links, media, browser frames, passwords, audio settings, OBS triggers, borders, rounding and animation. It never joins rooms or fetches media from the export. Assign existing guests explicitly and check their On air and Scene audio settings. Keep the original session file private. The import accepts up to 2 MiB and 256 layouts per export. A show holds 64 scenes and 32 sources including placeholders.
+
+## Social Stream Lite
+
+Use **Chat → Social Stream Lite...** for a scrolling feed. With existing channels, use the Chat settings menu. The built-in Chat panel can still feature individual comments.
+
+1. Choose **Open Lite** and connect your channels in the private Lite window. **Open in browser** uses your usual browser for sign-ins that need it. Capture each channel once to avoid duplicate messages.
+2. Under **Chat overlay**, choose **Copy link**. Paste the link into Desktop Studio and choose **Add overlay**. Lite generates a private `https://socialstream.ninja/dock.html` link with a session and display options. The show saves that link. Keep show files and backups private.
+3. **Lite chat** starts unchecked in Sources. Enable it in Preview, send a test message from Lite and confirm it appears over the picture. Test messages are visible to viewers if the overlay is on Program. Position the layer and take the scene when ready.
+4. Keep Lite running while the overlay is in use. Closing the built-in window parks it. Use **Stop Lite** to end that capture, or close the external browser tab if using the browser. Reopen Lite when starting the next show and check that the session still matches. Adding an overlay does not import Lite messages into the native comment list.
+
+For featured messages through an existing full Social Stream Ninja setup, use **Chat → Advanced → Connect an existing Social Stream setup**.
+
 ## Guests, phones, and chat
 
 **Private break** replaces Program with a Be right back slate and silences its audio while recording/streaming continue. Admitted guests keep their mix-minus conversation, including unmuted local microphones. Click **Resume show** to return to Program. Per-track **On air** controls let admitted guests rehearse privately without changing their conversation or headphone Listen. **Mute mics** silences local microphone tracks in Program, returns and monitoring without changing their individual mute settings.

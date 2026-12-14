@@ -15,18 +15,27 @@ def usage():
   try:c=p.cpu_times();answer[p.pid]=(c.user+c.system,p.memory_info().private)
   except psutil.Error:pass
  return answer
-def decode_case(path):
+def decode_case(path, fps):
  result=run([ffmpeg,'-v','error','-i',path,'-an','-vf','scale=64:36','-fps_mode','passthrough','-enc_time_base','1:1000000','-f','framemd5','-'],text=True,timeout=90)
  assert result.returncode==0 and not result.stderr,result.stderr
  rows=[line for line in result.stdout.splitlines() if line and not line.startswith('#')]
  pts=[int(line.split(',')[2]) for line in rows];assert len(pts)>60
  assert all(b>a for a,b in zip(pts,pts[1:])), 'Non-monotonic timestamps'
+ # An encoder preparation frame is black. The real motion fixture has
+ # high contrast throughout, including the first frame delivered to viewers.
+ opening=run([ffmpeg,'-v','error','-i',path,'-an','-frames:v','12','-vf','scale=64:36',
+              '-fps_mode','passthrough','-enc_time_base','1:1000000','-pix_fmt','gray','-f','rawvideo','-'],timeout=30)
+ assert opening.returncode==0 and not opening.stderr,opening.stderr
+ contrast=np.ptp(np.frombuffer(opening.stdout,dtype=np.uint8).reshape(12,64*36),axis=1)
+ assert contrast.min()>90,'Unexpected blank frame at startup'
+ gaps=[(b-a)/1000 for a,b in zip(pts,pts[1:]) if a-pts[0]<1000000]
  sound=run([ffmpeg,'-v','error','-i',path,'-vn','-ac','1','-ar','48000','-f','f32le','-'],timeout=45)
  assert sound.returncode==0 and not sound.stderr,sound.stderr
  samples=np.frombuffer(sound.stdout,dtype='<f4')[48000:96000];assert len(samples)==48000
  tone=float(abs(np.sum(samples*np.exp(-2j*np.pi*731*np.arange(len(samples))/48000)))*2/len(samples));assert tone>.015,tone
  return {'frames':len(pts),'fps':(len(pts)-1)*1e6/(pts[-1]-pts[0]),'distinctFrames':len(set(line.split(',')[-1] for line in rows)),
-   'maximumFrameIntervalMs':max(b-a for a,b in zip(pts,pts[1:]))/1000,'tone731Hz':tone,'audioDecode':'clean'}
+   'maximumFrameIntervalMs':max(b-a for a,b in zip(pts,pts[1:]))/1000,'openingMinimumContrast':int(contrast.min()),
+   'firstSecondGapsOverOneAndHalfFrames':sum(gap>1500/fps for gap in gaps),'tone731Hz':tone,'audioDecode':'clean'}
 try:
  clip=report/'moving60.mp4'
  made=run([ffmpeg,'-v','error','-y','-f','lavfi','-i','testsrc2=s=1280x720:r=60','-f','lavfi','-i','sine=frequency=731:sample_rate=48000','-t','8','-c:v','libopenh264','-b:v','8000k','-pix_fmt','yuv420p','-c:a','aac',clip],timeout=50)
@@ -67,9 +76,9 @@ try:
      case['privateMiB']=sum(c[1] for c in after.values())/2**20
      case['endDiagnostics']= {k:v for k,v in api('/diagnostics')['video'].items() if k in ('frames_dropped','encode_failures','encode_timeouts','frame_rate','hardware_encoder','active_encoder_category','encoder_fallback_reason')}
      command('output.stop');until(lambda:not state()['output']['active'] and not state()['output']['stopping'],'File output stopped')
-     case.update(decode_case(output));case['passed']=case['fps']>=fps*.90 and not case['encoder']['encode_failures']
+     case.update(decode_case(output,fps));case['passed']=case['fps']>=fps*.90 and not case['endDiagnostics']['encode_failures']
      if encoder=='software':assert not case['encoder']['hardware_encoder']
-     if encoder in ('nvenc','qsv'):assert case['encoder']['hardware_encoder']
+     if encoder in ('nvenc','qsv','amf'):assert case['encoder']['hardware_encoder']
     except Exception as error:
      case['passed']=False;case['error']=str(error)
      try:command('output.stop');until(lambda:not state()['output']['active'] and not state()['output']['stopping'],'Failed output stopped')

@@ -89,6 +89,7 @@ if ($Package -or $Installer) {
     $packageDocs = Join-Path $packageRoot 'docs'
     New-Item -ItemType Directory -Force -Path $packageDocs | Out-Null
     Copy-Item -Path (Join-Path $PSScriptRoot '../docs/mixer*.md') -Destination $packageDocs -Force
+    Copy-Item (Join-Path $PSScriptRoot '../docs/mixer-layout-import.png') -Destination $packageDocs -Force
     Copy-Item (Join-Path $PSScriptRoot '../docs/game-capture-base.md') $packageDocs -Force
     Copy-Item -Path (Join-Path $PSScriptRoot '../docs/rtsp*.md') -Destination $packageDocs -Force
     Copy-Item (Join-Path $PSScriptRoot 'third_party/webview2/LICENSE.txt') (Join-Path $packageRoot 'WebView2-LICENSE.txt')
@@ -105,13 +106,19 @@ if ($Package -or $Installer) {
     $project = Get-Content (Join-Path $PSScriptRoot 'CMakeLists.txt') -Raw
     if ($project -notmatch 'project\(video-mixer-native-qt VERSION ([0-9.]+)') { throw 'Cannot read app version.' }
     $appVersion = $matches[1]
-    $zipPath = Join-Path $PSScriptRoot "dist/desktop-studio-$appVersion-windows-x64.zip"
+    # Named review packages must not overwrite a qualified release of the same version.
+    $artifactBase = if ((Split-Path -Leaf $packageRoot) -eq 'desktop-studio-portable') {
+        Join-Path $distRoot "desktop-studio-$appVersion"
+    } else {
+        $packageRoot
+    }
+    $zipPath = "$artifactBase-windows-x64.zip"
     & tar.exe -a -c -f $zipPath -C (Split-Path -Parent $packageRoot) (Split-Path -Leaf $packageRoot)
     if ($LASTEXITCODE -ne 0) { throw 'Portable archive failed.' }
     if ($Installer) {
         $nsis = "${env:ProgramFiles(x86)}/NSIS/makensis.exe"
         if (!(Test-Path $nsis)) { throw 'Install NSIS 3 to build the installer.' }
-        $setupPath = Join-Path $PSScriptRoot "dist/desktop-studio-$appVersion-setup.exe"
+        $setupPath = "$artifactBase-setup.exe"
         & $nsis /V2 "/DVERSION=$appVersion" "/DBUILD_BIN_DIR=$packageRoot" "/DOUTFILE=$setupPath" (Join-Path $PSScriptRoot 'installer-mixer.nsi')
         if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
         & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @($setupPath)

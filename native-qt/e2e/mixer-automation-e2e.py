@@ -225,7 +225,8 @@ paths:
     browser_server.shutdown();browser_server.server_close();browser_server=None
     saved_show=report/'saved.mixer.json';command('show.save',path=str(saved_show));command('show.open',path=str(saved_show))
     assert any(s['id']==source for s in state()['sources'])
-    result=run(['node',Path(__file__).resolve().parents[1]/'tools/mcp/studio-packaged-e2e.mjs',package,target['discovery'],report],text=True,encoding='utf-8',timeout=75)
+    playback_count=ctypes.windll.winmm.waveOutGetNumDevs()
+    result=run(['node',Path(__file__).resolve().parents[1]/'tools/mcp/studio-packaged-e2e.mjs',package,target['discovery'],report,str(playback_count)],text=True,encoding='utf-8',timeout=75)
     assert result.returncode==0,result.stdout+result.stderr
     assert state()['headless'],'MCP disconnect must not quit the app'
     results['mcp']=json.loads((report/'mcp.json').read_text())

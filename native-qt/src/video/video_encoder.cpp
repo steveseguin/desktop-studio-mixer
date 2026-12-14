@@ -4182,7 +4182,7 @@ class VideoEncoder::Impl {
         return true;
     }
 
-    bool runWarmupProbe() {
+    CapturedFrame makeProbeFrame() const {
         CapturedFrame probeFrame;
         probeFrame.width = std::max(1, config_.width);
         probeFrame.height = std::max(1, config_.height);
@@ -4197,6 +4197,11 @@ class VideoEncoder::Impl {
             probeFrame.data.assign(static_cast<size_t>(probeFrame.stride) * static_cast<size_t>(probeFrame.height), 0);
         }
 
+        return probeFrame;
+    }
+
+    bool runWarmupProbe() {
+        const auto probeFrame = makeProbeFrame();
         EncodedPacket probePacket;
         constexpr int kMaxProbeFrames = 18;
         const bool externalProbe = usingExternalFfmpeg_;
@@ -4237,7 +4242,21 @@ class VideoEncoder::Impl {
         // probe packets when the first packet arrives. Never expose those to the
         // live RTP path: replace the warmed process with a clean, identical one.
         spdlog::info("[FFmpegEncoder] Replacing warmed FFmpeg pipeline before live input");
+        // A new vendor process can take hundreds of milliseconds to accept
+        // video. With FIFO H.264, use the same discard markers and forced IDR
+        // as a live encoder handover so startup never consumes live frame slots.
+        const bool prime = externalUsingHardware_ && config_.codec == VideoCodec::H264 &&
+                           config_.lowLatency && config_.bFrames == 0 && config_.ffmpegOptions.empty();
         shutdownExternalFfmpegNvenc();
+        if (prime) {
+            handoverPrimingFrames_ = 8;
+            handoverPrefixKeyframeSeen_ = false;
+            if (initializeExternalFfmpegNvenc() && primeHandover(makeProbeFrame())) return true;
+            spdlog::warn("[FFmpegEncoder] Startup preparation failed, retrying with a clean process");
+            shutdownExternalFfmpegNvenc();
+            handoverPrimingFrames_ = 0;
+            handoverFirstLivePacket_ = false;
+        }
         if (!initializeExternalFfmpegNvenc()) {
             spdlog::warn("[FFmpegEncoder] Failed to start clean FFmpeg pipeline after warm-up");
             return false;
@@ -4809,57 +4828,14 @@ class VideoEncoder::Impl {
     void convertBGRAtoI420(const uint8_t *bgra, int srcW, int srcH, int srcStride,
                            uint8_t *yPlane, uint8_t *uPlane, uint8_t *vPlane,
                            int dstW, int dstH) {
-        const size_t scratchSize = static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4;
-        if (conversionScratchBgra_.size() != scratchSize) {
-            conversionScratchBgra_.resize(scratchSize);
+        if (srcW != dstW || srcH != dstH) {
+            conversionScratchBgra_.resize(static_cast<size_t>(dstW) * dstH * 4);
+            blitBgraAspectFit(bgra, srcW, srcH, srcStride,
+                              conversionScratchBgra_.data(), dstW, dstH, dstW * 4, config_);
+            bgra = conversionScratchBgra_.data();
+            srcStride = dstW * 4;
         }
-        blitBgraAspectFit(bgra, srcW, srcH, srcStride,
-                          conversionScratchBgra_.data(), dstW, dstH, dstW * 4, config_);
-
-        if ((dstW & 1) != 0 || (dstH & 1) != 0) {
-            std::fill(uPlane, uPlane + (dstW * dstH / 4), static_cast<uint8_t>(128));
-            std::fill(vPlane, vPlane + (dstW * dstH / 4), static_cast<uint8_t>(128));
-        }
-
-        for (int y = 0; y < dstH; ++y) {
-            const uint8_t *srcRow = conversionScratchBgra_.data() + static_cast<size_t>(y) * dstW * 4;
-            uint8_t *yRow = yPlane + static_cast<size_t>(y) * dstW;
-            for (int x = 0; x < dstW; ++x) {
-                const uint8_t *pixel = srcRow + static_cast<size_t>(x) * 4;
-                const int b = pixel[0];
-                const int g = pixel[1];
-                const int r = pixel[2];
-                const int yVal = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                yRow[x] = static_cast<uint8_t>(std::clamp(yVal, 0, 255));
-            }
-        }
-
-        for (int y = 0; y + 1 < dstH; y += 2) {
-            const uint8_t *srcRow0 = conversionScratchBgra_.data() + static_cast<size_t>(y) * dstW * 4;
-            const uint8_t *srcRow1 = conversionScratchBgra_.data() +
-                static_cast<size_t>(std::min(y + 1, dstH - 1)) * dstW * 4;
-            uint8_t *uRow = uPlane + static_cast<size_t>(y / 2) * (dstW / 2);
-            uint8_t *vRow = vPlane + static_cast<size_t>(y / 2) * (dstW / 2);
-            for (int x = 0; x + 1 < dstW; x += 2) {
-                const uint8_t *p00 = srcRow0 + static_cast<size_t>(x) * 4;
-                const uint8_t *p01 = srcRow0 + static_cast<size_t>(std::min(x + 1, dstW - 1)) * 4;
-                const uint8_t *p10 = srcRow1 + static_cast<size_t>(x) * 4;
-                const uint8_t *p11 = srcRow1 + static_cast<size_t>(std::min(x + 1, dstW - 1)) * 4;
-
-                const int b = (static_cast<int>(p00[0]) + static_cast<int>(p01[0]) +
-                               static_cast<int>(p10[0]) + static_cast<int>(p11[0]) + 2) / 4;
-                const int g = (static_cast<int>(p00[1]) + static_cast<int>(p01[1]) +
-                               static_cast<int>(p10[1]) + static_cast<int>(p11[1]) + 2) / 4;
-                const int r = (static_cast<int>(p00[2]) + static_cast<int>(p01[2]) +
-                               static_cast<int>(p10[2]) + static_cast<int>(p11[2]) + 2) / 4;
-
-                const int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                const int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                const int chromaX = x / 2;
-                uRow[chromaX] = static_cast<uint8_t>(std::clamp(u, 0, 255));
-                vRow[chromaX] = static_cast<uint8_t>(std::clamp(v, 0, 255));
-            }
-        }
+        detail::bgraTo420<true>(bgra, dstW, dstH, srcStride, yPlane, uPlane, vPlane);
     }
 
     void convertBGRAtoRGB32(const uint8_t *bgra, int srcW, int srcH, int srcStride,

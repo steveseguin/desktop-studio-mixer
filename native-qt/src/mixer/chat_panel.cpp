@@ -198,10 +198,16 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
     practiceBanner_=plainLabel(this);practiceBanner_->setText(studioText("Practice mode. These comments are pretend."));root->addWidget(practiceBanner_);
     notice_=plainLabel(this);root->addWidget(notice_);
     practice_=new QPushButton(studioText("Try it with pretend chat"),this);practice_->setMinimumHeight(44);setup->addWidget(practice_);setup->addStretch(1);
+    auto *liteButton=new QPushButton(studioText("Social Stream Lite..."),this);
+    liteButton->setObjectName("socialStreamLite");
+    liteButton->setToolTip(studioText("Connect more chat sources and add a scrolling overlay."));
+    setup->insertWidget(setup->count()-1,liteButton);
+    connect(liteButton,&QPushButton::clicked,this,[this]{if(lite)lite();});
     connect(practice_,&QPushButton::clicked,this,[this]{practice(!engine.settings.practice);});
     auto advanced=new QToolButton(this);advanced->setAccessibleName(studioText("Advanced"));advanced->setToolTip(studioText("Chat settings, practice and comment position"));advanced->setIcon(studioIcon(StudioIcon::Settings));advanced->setPopupMode(QToolButton::InstantPopup);auto menu=new QMenu(advanced);advanced->setMenu(menu);connections->addWidget(advanced);advanced->setAutoRaise(true);
     practiceAction_=menu->addAction(studioText("Try it with pretend chat"),this,[this]{practice(!engine.settings.practice);});
     menu->addAction(studioText("Connect an existing Social Stream setup"),this,[this]{if(this->advanced)this->advanced();});
+    menu->addAction(studioText("Social Stream Lite..."),liteButton,&QPushButton::click);
     menu->addAction(studioText("Comments layer position"),this,[this]{
         QDialog dialog(this);dialog.setWindowTitle(studioText("Comments layer position"));QFormLayout form(&dialog);QDoubleSpinBox values[4];
         const double current[]{layer.rect.x(),layer.rect.y(),layer.rect.width(),layer.rect.height()};const char *labels[]{"Left","Top","Width","Height"};

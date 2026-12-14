@@ -49,9 +49,11 @@ std::vector<MonitorDevice> AudioMonitor::devices() {
         return result;
     }
 #ifdef _WIN32
+    const UINT count = waveOutGetNumDevs();
+    if (!count) return {}; // WAVE_MAPPER has no default output to open.
     ComPtr<IMMDeviceEnumerator> enumerator;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
-    for (UINT i = 0; i < waveOutGetNumDevs(); ++i) {
+    for (UINT i = 0; i < count; ++i) {
         WAVEOUTCAPSW info{};
         if (waveOutGetDevCapsW(i, &info, sizeof(info)) != MMSYSERR_NOERROR) continue;
         // Endpoint IDs survive device enumeration order changes. See Microsoft's

@@ -16,6 +16,11 @@ A Windows studio for live streams, podcasts, interviews and recordings. Mix came
 - **Stream and record:** independent local recording alongside VDO.Ninja, RTMP/RTMPS, SRT or WHIP output. Advanced destinations include RTSP, UDP and RIST.
 - **Local control:** CLI, HTTP API and MCP, headless operation and built-in screenshots. Keyboard access, languages and themes.
 
+### New since 0.9.4
+
+- **[Import layouts](docs/mixer-guide.md#import-vdoninja-layouts)** from VDO.Ninja Mixer or Live Studio. Preview the scenes, assign cameras or guests and fill empty slots later.
+- **[Social Stream Lite](docs/mixer-guide.md#social-stream-lite)** opens in a private window and can feed a scrolling, transparent chat overlay.
+
 ## Get started
 
 1. Install the Windows x64 build, or extract the portable ZIP and open `desktop-studio.exe`.

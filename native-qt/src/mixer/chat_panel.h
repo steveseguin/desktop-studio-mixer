@@ -24,7 +24,7 @@ public:
     ChatEngine engine;
     CommentsLayer layer;
     std::function<bool()> outputActive;
-    std::function<void()> advanced, changed;
+    std::function<void()> advanced, lite, changed;
     QJsonObject command(const QJsonObject &command);
     QJsonObject state() const;
     void compose(QImage &frame, bool privateBreak);

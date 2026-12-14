@@ -168,6 +168,7 @@ set(VERSUS_SOURCES
     src/mixer/encoder_worker.cpp
     src/mixer/guest_return.cpp
     src/mixer/local_outputs.cpp
+    src/mixer/layout_import.cpp
     src/mixer/gpu_compositor.cpp
     src/mixer/program_recorder.cpp
     src/mixer/media_source.cpp

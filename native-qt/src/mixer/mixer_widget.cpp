@@ -11,6 +11,7 @@
 #include "versus/mixer/global_hotkeys.h"
 #include "versus/mixer/show_files.h"
 #include "chat_panel.h"
+#include "layout_import.h"
 #include "studio_icons.h"
 #include "studio_action_layout.h"
 #include "recording_recovery.h"
@@ -140,6 +141,7 @@ constexpr int64_t BrowserPresentationDelay100ns = 500000;
 constexpr int64_t BrowserFrameInterval100ns = 10000000/30; // Opaque browser capture is capped at 30 fps.
 struct Source {
     QString id = newId(), name, kind, locator, invite, error, browserStatusMessage;
+    bool layoutPlaceholder = false;
     QColor color{"#183657"};
     std::mutex imageMutex, audioMutex;
     QImage image;
@@ -378,6 +380,7 @@ struct MixerWidget::Impl {
     QSplitter *panels = nullptr;
     QPushButton *takeButton = nullptr, *fadeButton = nullptr;
     QPointer<BrowserSource> chatDock;
+    QPointer<BrowserSource> liteDock;
     ChatPanel *chatPanel = nullptr;
     QDockWidget *nativeChatDock = nullptr;
     QVBoxLayout *studioLayout = nullptr;
@@ -464,6 +467,7 @@ struct MixerWidget::Impl {
         for (const auto &item : sources) { if (auto output = item->guestReturn.exchange({})) QThreadPool::globalInstance()->start([output] { output->stop(); }); stopSource(item); }
         delete outputView.data();
         delete chatDock.data();
+        delete liteDock.data();
         delete talkback.data();
         sources.clear();
     }
@@ -488,6 +492,7 @@ struct MixerWidget::Impl {
     void remember() {
         if (loading || restoring || scenes.empty()) return;
         if (!history.empty() && history[historyIndex].scenes == scenes && history[historyIndex].sources == sources) return;
+        if (auto *row = sceneList->item(selectedScene)) row->setIcon(sceneDiagram(preview()));
         if (!history.empty()) history.resize(historyIndex+1);
         history.push_back({scenes, sources, selectedScene, selectedSource});
         if (history.size() > 65) history.erase(history.begin());
@@ -766,6 +771,7 @@ struct MixerWidget::Impl {
         QObject::connect(qApp,&QApplication::focusChanged,chatScroll,[chatScroll](QWidget *,QWidget *focused){if(focused&&chatScroll->isAncestorOf(focused)){chatScroll->ensureWidgetVisible(focused,0,4);QTimer::singleShot(0,chatScroll,[chatScroll,target=QPointer<QWidget>(focused)]{if(target)chatScroll->ensureWidgetVisible(target,0,4);});}});
         split->setStretchFactor(0,1);split->setStretchFactor(1,0);
         chatPanel->advanced = [this]{addChat();};
+        chatPanel->lite = [this]{setupLite();};
         chatPanel->changed = [this]{changed();};
         chatPanel->outputActive = [this]{return core->isLive()||recordingBusy()||(spoutOutput&&spoutOutput->isChecked())||(virtualCamera&&virtualCamera->isChecked());};
         auto *toolbar = new QHBoxLayout;
@@ -905,6 +911,7 @@ struct MixerWidget::Impl {
             // Retune existing sources too, including when moving from 30 to 60 fps.
             for (const auto &item : sources)
                 if (item->kind == "title" || item->kind == "color" || item->kind == "window" || item->kind == "spout") { stopSource(item); startSource(item); }
+            for (int n=0; n<sceneList->count(); ++n) sceneList->item(n)->setIcon(sceneDiagram(scenes[n]));
             changed();
         });
         monitors = new QHBoxLayout;
@@ -1031,6 +1038,7 @@ struct MixerWidget::Impl {
         panels = new QSplitter(Qt::Horizontal, q);
         auto *sceneBox = new QGroupBox(studioText("Scenes"), panels); auto *sceneLayout = new QVBoxLayout(sceneBox);
         sceneList = new QListWidget(sceneBox); sceneList->setObjectName("sceneList"); sceneLayout->addWidget(sceneList);
+        sceneList->setIconSize(QSize(36,22));
         sceneList->setTextElideMode(Qt::ElideRight);sceneList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto *sceneButtons = new QHBoxLayout;
         auto *newScene = button("+", "addScene", sceneButtons, q);
@@ -1040,6 +1048,9 @@ struct MixerWidget::Impl {
         auto *removeScene = button("-", "removeScene", sceneButtons, q); sceneLayout->addLayout(sceneButtons);
         buttonIcon(duplicate,StudioIcon::Layers,"#bed0e2",true);
         sceneLayout->addLayout(sceneButtons2);
+        auto *importButton = button("Import layouts...", "importLayouts", sceneLayout, q);
+        importButton->setToolTip(studioText("Add scenes from a VDO.Ninja Mixer export, layout link or Live Studio template."));
+        QObject::connect(importButton, &QPushButton::clicked, q, [this] { importLayouts(); });
         auto *background = new QPushButton(studioText("Background color"), q); sceneLayout->addWidget(background);
         QObject::connect(sceneList, &QListWidget::itemSelectionChanged, q, [this] {
             const int row = sceneList->selectedItems().isEmpty() ? -1 : sceneList->row(sceneList->selectedItems().front());
@@ -1158,8 +1169,8 @@ struct MixerWidget::Impl {
                 QUrl dock("https://socialstream.ninja/dock.html");
                 QUrlQuery query;
                 const QUrlQuery overlayQuery(QUrl(item->locator));
-                for (const auto &key : {"session", "password", "server", "server2", "server3", "localserver"})
-                    if (overlayQuery.hasQueryItem(key)) query.addQueryItem(key, overlayQuery.queryItemValue(key, QUrl::FullyDecoded));
+                for (const auto &key : {"session", "password", "server", "server2", "server3", "localserver", "localserverport"})
+                    if (overlayQuery.hasQueryItem(key)) query.addQueryItem(key, overlayQuery.queryItemValue(key, QUrl::FullyEncoded));
                 dock.setQuery(query);
                 delete chatDock.data();
                 chatDock = new BrowserSource("chat-dock", dock, false);
@@ -1321,6 +1332,7 @@ struct MixerWidget::Impl {
         monitorVolume->setAccessibleName(studioText("Headphone volume")); monitorVolume->setObjectName("monitorVolume"); audioLayout->addWidget(monitorVolume);
         QObject::connect(monitorEnable, &QCheckBox::toggled, q, [this](bool value) { monitoring = value; });
         QObject::connect(monitorDevice, &QComboBox::currentIndexChanged, q, [this] {
+            updateMonitorAvailability();
             monitorDeviceKey.store(std::make_shared<const QString>(monitorDevice->currentData(Qt::UserRole+1).toString()));
             if (qApp->property("studioShow").toString().isEmpty()) {
                 QSettings settings(QSettings::defaultFormat(),QSettings::UserScope,"VDO.Ninja","Video Mixer");
@@ -1411,9 +1423,32 @@ struct MixerWidget::Impl {
         comments->setToolTip(studioText("Choose a comment in Chat. Change its position in Advanced."));
         rebuilding = false;
     }
+    QIcon sceneDiagram(const Scene &scene) {
+        // Draw just the layout when it changes. No frame reads or live camera
+        // thumbnails in the scene picker, even for backstage guests.
+        QPixmap icon(QSize(Width,Height).scaled(72,44,Qt::KeepAspectRatio));
+        icon.fill(scene.background);
+        QPainter painter(&icon);
+        painter.setPen(QPen(QColor("#0b1420"),2));
+        for (const auto &layer : scene.layers) {
+            if (!layer.visible || layer.opacity<=0) continue;
+            const auto item = source(layer.source);
+            if (!item || !item->hasVideo()) continue;
+            const int hue = int(qHash(item->id,0)%360);
+            painter.setBrush(item->kind=="color" || item->kind=="title" ? item->color.lighter(140) : QColor::fromHsv(hue,135,220));
+            const auto &r = layer.rect;
+            painter.drawRect(QRectF(r.x()*icon.width(),r.y()*icon.height(),r.width()*icon.width(),r.height()*icon.height()));
+        }
+        painter.end();
+        icon.setDevicePixelRatio(2);
+        return QIcon(icon);
+    }
     void rebuild() {
         rebuilding = true; sceneList->clear();
-        for (const auto &scene : scenes) {auto *row=new QListWidgetItem(studioIcon(StudioIcon::Layers,QColor("#96b8ef")),scene.name,sceneList);row->setToolTip(scene.name);}
+        for (const auto &scene : scenes) {
+            auto *row = new QListWidgetItem(sceneDiagram(scene),scene.name,sceneList);
+            row->setToolTip(scene.name.toHtmlEscaped());
+        }
         sceneList->setCurrentRow(selectedScene); rebuilding = false;
         rebuildSources(); rebuildAudio(); syncInspector();
     }
@@ -1644,7 +1679,10 @@ struct MixerWidget::Impl {
         const std::vector<std::pair<QString, QString>> kinds = {{"Game / window", "window"}, {"Camera / webcam", "camera"},
             {"Microphone / audio input", "microphone"}, {"Desktop audio", "desktop"}, {"Spout2 feed", "spout"},
             {"Browser / remote VDO.Ninja feed", "browser"}, {"Video / audio file", "media"}, {"Image", "image"}, {"Title / slate", "title"}, {"Color", "color"}};
-        for (const auto &[label, value] : kinds) type.addItem(label, value);
+        for (const auto &[label, value] : kinds) {
+            if (existing && existing->layoutPlaceholder && (value=="desktop" || value=="microphone")) continue;
+            type.addItem(label, value);
+        }
         if (existing && type.findData(existing->kind) < 0) type.addItem(existing->kind, existing->kind);
         QLineEdit name; name.setObjectName("sourceName"); name.setPlaceholderText("Optional source name");
         QComboBox device; device.setObjectName("sourceDevice"); device.setMinimumWidth(400);
@@ -1727,7 +1765,8 @@ struct MixerWidget::Impl {
             if (kind == "color" && !QColor(value.text()).isValid()) { validationError(studioText("Enter a valid color, for example #24466f.")); return; }
             if (kind == "media" && !QFileInfo(value.text()).isFile()) { validationError(studioText("Choose an existing local media file.")); return; }
             if (kind == "image" && !QFileInfo(value.text()).isFile()) { validationError(studioText("Choose an existing image file.")); return; }
-            auto item = existing ? existing : std::make_shared<Source>();
+            const bool replaceSlot = existing && existing->layoutPlaceholder && kind != "title";
+            auto item = existing && !replaceSlot ? existing : std::make_shared<Source>();
             const int channels=inputChannels.currentData().toInt();
             if (existing && channels!=item->inputChannels && recordingBusy()) { validationError("Stop recording before changing input channels.");return; }
             const auto locator = device.isVisible() ? device.currentData().toString() : value.text().trimmed();
@@ -1739,7 +1778,11 @@ struct MixerWidget::Impl {
             if (restart && device.isVisible() && device.currentData(Qt::UserRole+1).toBool()) {
                 validationError(studioText("The saved device is unavailable. Select an available device to reconnect.")); return;
             }
-            if (restart) { item->browserRestarts.clear(); stopSource(item); }
+            if (replaceSlot) {
+                // Keep every scene reference. A separate object leaves the old
+                // title intact in the undo history and out of the audio thread.
+                item->id = existing->id;
+            } else if (restart) { item->browserRestarts.clear(); stopSource(item); }
             item->kind = kind; item->transparent = transparent.isChecked();
             item->inputChannels=channels;
             if (channels!=6) for (int n=0;n<6;++n) recordAudioSources.removeAll(item->channelKey(n));
@@ -1756,7 +1799,13 @@ struct MixerWidget::Impl {
             if (kind == "color") item->color = QColor(item->locator);
             if (!existing && (kind == "microphone" || kind == "desktop")) item->followsScene = false;
             if (!existing && kind == "microphone") item->monitored = false;
-            if (existing) { if (restart) startSource(item); rebuild(); changed(); }
+            if (replaceSlot) {
+                std::lock_guard lock(sourcesMutex);
+                const auto it = std::find(sources.begin(),sources.end(),existing);
+                if (it == sources.end()) { validationError(studioText("This slot no longer exists.")); return; }
+                *it = item;
+            }
+            if (existing) { if (restart) startSource(item); rebuild(); changed(); if (replaceSlot) updateAudioRouting(); }
             else appendSource(item);
             dialog.accept();
         });
@@ -1768,7 +1817,7 @@ struct MixerWidget::Impl {
             if (index>=0) device.setCurrentIndex(index);
             else if (existing && previous.isValid()) {device.addItem(label,previous);device.setItemData(device.count()-1,true,Qt::UserRole+1);device.setCurrentIndex(device.count()-1);}
         });
-        if (existing) { type.setCurrentIndex(type.findData(existing->kind)); type.setEnabled(false); }
+        if (existing) { type.setCurrentIndex(type.findData(existing->kind)); type.setEnabled(existing->layoutPlaceholder && !reconnect); }
         populate();
         if (existing) {
             name.setText(existing->name); value.setText(existing->locator); transparent.setChecked(existing->transparent);
@@ -1788,10 +1837,10 @@ struct MixerWidget::Impl {
         dialog.exec();
     }
 
-    void appendSource(const std::shared_ptr<Source> &item) {
+    void appendSource(const std::shared_ptr<Source> &item, bool visible = true) {
         if (sources.size() >= 32) { message("This version supports up to 32 sources per show."); return; }
         { std::lock_guard lock(sourcesMutex); sources.push_back(item); }
-        preview().layers.push_back({item->id}); selectedSource = item->id;
+        preview().layers.push_back({item->id,{0,0,1,1},visible}); selectedSource = item->id;
         startSource(item); rebuild(); changed();
     }
 
@@ -2073,10 +2122,16 @@ struct MixerWidget::Impl {
             monitorDevice->addItem(studioText("Unavailable: ")+name, -2); selected = monitorDevice->count()-1;
             monitorDevice->setItemData(selected, key, Qt::UserRole+1);
             monitorDevice->setItemData(selected, name, Qt::UserRole+2);
-            monitorEnable->setChecked(false);
         }
         monitorDevice->setCurrentIndex(selected);
+        updateMonitorAvailability();
         monitorDeviceKey.store(std::make_shared<const QString>(key));
+    }
+    void updateMonitorAvailability() {
+        const bool available = monitorDevice->currentIndex() >= 0 && monitorDevice->currentData().toInt() >= -1;
+        if (!available) monitorEnable->setChecked(false);
+        monitorEnable->setEnabled(available);
+        monitorEnable->setToolTip(available ? QString() : studioText("Connect headphones or speakers and click Refresh, or select another output."));
     }
     void refreshMonitorDevices() {
         if (monitorDevicesRefreshing) return;
@@ -2176,6 +2231,78 @@ struct MixerWidget::Impl {
         QObject::connect(inspect, &QPushButton::clicked, &dialog, [item] { if (item->browser) item->browser->interact(); });
         QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept); dialog.exec();
     }
+    void setupLite() {
+        QDialog dialog(q);
+        dialog.setWindowTitle(studioText("Social Stream Lite"));
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *help = new QLabel(studioText("1. Open Lite and connect your channels. Keep Lite running to receive messages.\n\n2. In Chat overlay, choose Copy link. Paste the link below."),&dialog);
+        help->setWordWrap(true);
+        layout->addWidget(help);
+        auto *actions = new QHBoxLayout;
+        layout->addLayout(actions);
+        auto *open = button("Open Lite","openLite",actions,&dialog);
+        auto *external = button("Open in browser","externalLite",actions,&dialog);
+        external->setToolTip(studioText("Use your usual browser if a platform requires sign-in there."));
+        auto *stop = button("Stop Lite","stopLite",actions,&dialog);
+        stop->setEnabled(liteDock);
+        QObject::connect(open,&QPushButton::clicked,&dialog,[this,stop] {
+            if (!liteDock) {
+                // This is an operator window. Never feed setup or sign-in pages to Program.
+                liteDock = new BrowserSource("social-stream-lite",QUrl("https://socialstream.ninja/lite/?view=dock"),false);
+                liteDock->setWindowTitle(studioText("Desktop Studio - Social Stream Lite"));
+                QObject::connect(liteDock,&BrowserSource::errorOccurred,q,[this](const QString &error){ message(error); });
+                QObject::connect(liteDock,&BrowserSource::restartRequired,liteDock,&QObject::deleteLater);
+            }
+            stop->setEnabled(true);
+            liteDock->interact();
+        });
+        QObject::connect(external,&QPushButton::clicked,&dialog,[] { QDesktopServices::openUrl(QUrl("https://socialstream.ninja/lite/")); });
+        QObject::connect(stop,&QPushButton::clicked,&dialog,[this,stop] { delete liteDock.data(); stop->setEnabled(false); });
+        auto *link = new QLineEdit(&dialog);
+        link->setObjectName("liteOverlayLink");
+        link->setAccessibleName(studioText("Chat overlay link"));
+        link->setPlaceholderText("https://socialstream.ninja/dock.html?session=...");
+        link->setMaxLength(16384);
+        layout->addWidget(link);
+        auto *feedback = new QLabel(studioText("The overlay starts hidden. Check it in Sources when ready. Show files store this private link."),&dialog);
+        feedback->setWordWrap(true);
+        layout->addWidget(feedback);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+        auto *add = buttons->addButton(studioText("Add overlay"),QDialogButtonBox::AcceptRole);
+        add->setObjectName("addLiteOverlay");
+        add->setDefault(true);
+        layout->addWidget(buttons);
+        QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        QObject::connect(add,&QPushButton::clicked,&dialog,[&] {
+            const QUrl url(link->text().trimmed(),QUrl::StrictMode);
+            const auto session = QUrlQuery(url).queryItemValue("session");
+            if (!url.isValid() || url.scheme()!="https" || url.host()!="socialstream.ninja" ||
+                !url.userInfo().isEmpty() || url.port(443)!=443 || url.path()!="/dock.html" || session.trimmed().isEmpty()) {
+                feedback->setText(studioText("Use Copy link under Chat overlay in Lite. The link must include a session."));
+                return;
+            }
+            for (const auto &source : sources) {
+                if (source->kind=="chat" && QUrl(source->locator)==url) {
+                    feedback->setText(studioText("This overlay is already in Sources. Check it in the scene where you want it."));
+                    return;
+                }
+            }
+            if (sources.size()>=32) { feedback->setText(studioText("A show supports up to 32 sources.")); return; }
+            auto item = std::make_shared<Source>();
+            item->name = studioText("Lite chat");
+            item->kind = "chat";
+            item->transparent = true;
+            item->browserWidth = Width;
+            item->browserHeight = Height;
+            item->locator = url.toString(QUrl::FullyEncoded);
+            appendSource(item,false);
+            message(studioText("Lite chat added. Check it in Sources and send a test message from Lite to verify the overlay."));
+            dialog.accept();
+        });
+        dialog.resize(470,270);
+        dialog.exec();
+    }
+
     void addChat() {
         bool ok; const auto value = QInputDialog::getText(q, "Social Stream Ninja", "Paste your overlay URL, or enter your Social Stream session ID.\nConnect your social platforms in Social Stream Ninja first.", QLineEdit::Normal, {}, &ok).trimmed();
         if (!ok || value.isEmpty()) return;
@@ -2189,6 +2316,60 @@ struct MixerWidget::Impl {
         }
         appendSource(item);
         message("Chat overlay added. Select it and choose Open / Invite to open the chat dock and feature messages; use Studio mode if you want to stage it before taking it live.");
+    }
+
+    void importLayouts() {
+        QVector<LayoutSource> choices;
+        for (const auto &item : sources) {
+            if (!item->hasVideo()) continue;
+            choices.append({item->id, item->name+" ["+item->kind+"]",
+                            item->kind!="title" && item->kind!="color" && item->kind!="chat"});
+        }
+        const auto path = projectPath;
+        auto plan = chooseLayouts(q,{Width,Height},choices,64-int(scenes.size()),32-int(sources.size()));
+        if (plan.scenes.isEmpty()) return;
+        // Local automation can still change the show while a dialog is open.
+        std::vector<std::shared_ptr<Source>> created;
+        for (auto it=plan.sources.begin(); it!=plan.sources.end(); ++it) {
+            if (!it.value().isEmpty()) {
+                auto item = source(it.value());
+                if (!item || !item->hasVideo()) { message("A mapped source changed. Import the layouts again."); return; }
+                continue;
+            }
+            auto item = std::make_shared<Source>();
+            item->name = item->locator = studioText("Slot %1").arg(it.key()+1);
+            item->kind = "title";
+            item->layoutPlaceholder = true;
+            item->color = QColor::fromHsv((192+it.key()*67)%360,166,124);
+            it.value() = item->id;
+            created.push_back(item);
+        }
+        if (projectPath!=path || created.size()+sources.size()>32 || scenes.size()+plan.scenes.size()>64) {
+            message("The show changed. Import the layouts again."); return;
+        }
+        for (const auto &item : created) startSource(item);
+        {
+            std::lock_guard lock(sourcesMutex);
+            sources.insert(sources.end(),created.begin(),created.end());
+        }
+        QSet<QString> names;
+        for (const auto &scene : scenes) names.insert(scene.name);
+        for (const auto &layout : plan.scenes) {
+            Scene scene;
+            scene.name = layout.name;
+            for (int i=2; names.contains(scene.name); ++i) scene.name = layout.name+QString(" (%1)").arg(i);
+            names.insert(scene.name);
+            scene.background = Qt::black;
+            for (const auto &box : layout.boxes) {
+                scene.layers.push_back({plan.sources.value(box.slot),box.rect,true,1,false,box.crop,box.fill ? "fill" : "fit"});
+            }
+            scenes.push_back(std::move(scene));
+        }
+        // Append in one undo step. Never switch Program, even in direct mode.
+        rebuild();
+        changed();
+        sceneList->scrollToItem(sceneList->item(int(scenes.size()-plan.scenes.size())));
+        message(studioText("Layouts imported. Select a scene to use it. Edit source replaces a placeholder across scenes."));
     }
 
     void applyLayout(const QString &name) {
@@ -2624,6 +2805,7 @@ struct MixerWidget::Impl {
                 if (relative != ".." && !relative.startsWith("../") && !QDir::isAbsolutePath(relative)) locator = relative;
             }
             jsonSources.append(QJsonObject{{"id", item->id}, {"name", item->name}, {"kind", item->kind},
+            {"layoutPlaceholder",item->layoutPlaceholder},
             {"locator", locator}, {"invite", item->invite}, {"color", item->color.name(QColor::HexArgb)}, {"gain", item->gain.load()},
             {"noiseSuppression", item->noiseSuppression.load()}, {"noiseGate", item->noiseGate.load()}, {"compression", item->compression.load()}, {"muted", item->muted.load()}, {"followsScene", item->followsScene.load()}, {"monitored", item->monitored.load()}, {"transparent", item->transparent}, {"audioDelayMs", item->audioDelayMs.load()},
             {"preserveColorMetadata", item->preserveColorMetadata},
@@ -2729,6 +2911,7 @@ struct MixerWidget::Impl {
         for (const auto &value : sourceData) {
             const auto obj = value.toObject(); auto item = std::make_shared<Source>();
             item->id = obj["id"].toString(); item->name = obj["name"].toString().left(256); item->kind = obj["kind"].toString();
+            item->layoutPlaceholder = item->kind=="title" && obj["layoutPlaceholder"].toBool();
             if (QUuid(item->id).isNull() || sourceIds.contains(item->id) || !kinds.contains(item->kind)) { message("Invalid or duplicate source in show."); return false; }
             sourceIds.insert(item->id);
             item->locator = obj["locator"].toString().left(16384); item->invite = obj["invite"].toString().left(16384);
@@ -3056,6 +3239,7 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
             if (index < 0 || i.monitorDevice->itemData(index).toInt() < -1) return fail("Monitoring output device is unavailable");
             i.monitorDevice->setCurrentIndex(index);
         }
+        if (c["enabled"].toBool() && !i.monitorEnable->isEnabled()) return fail("Monitoring output device is unavailable");
         if (c.contains("gain")) findChild<QSlider*>("monitorVolume")->setValue(qRound(c["gain"].toDouble()*100));
         if (c.contains("enabled")) i.monitorEnable->setChecked(c["enabled"].toBool());
     } else if (command == "audio.set") {
