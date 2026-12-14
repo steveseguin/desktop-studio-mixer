@@ -13,7 +13,7 @@ executable=(pathlib.Path(a.package)/'desktop-studio.exe').resolve();results=[]
 for name in a.workflows:
     script=pathlib.Path('e2e')/('mixer-'+name+'-e2e.py');assert script.is_file(),script
     report=base/name;report.mkdir(exist_ok=False);show=report/'show.mixer.json'
-    env=dict(os.environ,STUDIO_E2E_SHOW=str(show),STUDIO_E2E_POINTER='1',
+    env=dict(os.environ,STUDIO_E2E_SHOW=str(show),STUDIO_E2E_POINTER='1',STUDIO_E2E_PACKAGE=str(executable.parent),
              MEDIAMTX_PATH=a.mediamtx,STUDIO_E2E_DISCOVERY=str(report/'control.json'),
              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=0 --remote-debugging-address=127.0.0.1')
     log=(report/'app.log').open('wb')

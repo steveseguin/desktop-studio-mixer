@@ -23,8 +23,10 @@ try:
         gain = control('masterGain').rectangle()
         master = control('masterAudioMeter').rectangle()
         headphones = control('monitorEnable').rectangle()
-        assert tracks.height() >= 170, tracks
-        assert tracks.bottom <= gain.top < gain.bottom <= master.top, (tracks, gain, master)
+        voice = control('voiceTools').rectangle()
+        # The scroll panel now shares this space with the voice controls.
+        assert tracks.height() >= 90 and voice.height() >= 30, (tracks, voice)
+        assert tracks.bottom <= gain.top < gain.bottom <= voice.top < voice.bottom <= master.top, (tracks, gain, voice, master)
         assert master.height() == 58 and master.bottom <= headphones.top, (master, headphones)
         # The top and bottom regions remain accessible through an outlined viewport.
         mode = 'studio' if enabled else 'single'
@@ -47,8 +49,15 @@ try:
         for name in ('scenesPanelScroll','sourcesPanelScroll','audioPanelScroll','audioTracksScroll'):
             panel=control(name)
             pixels=np.asarray(panel.capture_as_image().convert('RGB')).astype(int)
-            distinct=any(np.any(np.all(pixels==color,axis=2)) for color in ((80,102,123),(8,15,23),(11,20,30)))
+            # The current group boxes cover the viewport with their own
+            # #2b4055 outline and #0e1925 fill. Reject isolated matching pixels.
+            colors=((43,64,85),(14,25,37),(80,102,123),(8,15,23),(11,20,30))
+            distinct=any(np.count_nonzero(np.all(pixels==color,axis=2))>=100 for color in colors)
             assert distinct, (name,'No border or distinct background')
+        for name in ('voiceTools', 'monitorEnable', 'monitorDevice'):
+            rect = control(name).rectangle()
+            panel = control('audioPanelScroll').rectangle()
+            assert panel.top <= rect.top < rect.bottom <= panel.bottom, (name, rect, panel)
         reveal_workspace = False
         window.capture_as_image().save(str(report/(mode+'-bottom.png')))
         results[mode+'LaptopLayout'] = 'readable meters/buttons, no overlaps, distinct scroll area reaches both ends'

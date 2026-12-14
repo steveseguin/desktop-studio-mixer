@@ -20,8 +20,10 @@ try:
     output = report/'independent-recording.mkv'; command('record.start', path=str(output))
     until(lambda: state()['recording']['program_active'], 'recording')
     initial_workers = {p.pid for p in root.children()}; started = time.monotonic()
-    command('output.configure', protocol='whip', url=f'http://127.0.0.1:{signal_server.server_port}/whip/whip', encoder='auto', bitrate_kbps=3500)
+    mode = os.environ.get('STUDIO_WHIP_ENCODER', 'auto')
+    command('output.configure', protocol='whip', url=f'http://127.0.0.1:{signal_server.server_port}/whip/whip', encoder=mode, bitrate_kbps=3500)
     command('output.start'); until(lambda: state()['output']['live'], 'WHIP live')
+    results['encoder'] = state()['output']['encoder']
     phases=[]
     for name,loss,jitter,seconds in [('baseline',0,0,12),('loss-only',.01,0,25),('moderate',.01,25,25),('restored',0,0,12)]:
         print(name, flush=True); relay.configure(name,loss,jitter)
@@ -30,6 +32,9 @@ try:
     command('output.stop'); until(lambda: not state()['output']['active'] and not state()['output']['stopping'], 'stop')
     with urllib.request.urlopen(f'http://127.0.0.1:{whip_port}/status') as response: received=json.load(response)
     results['receiver']=received; results['phases']=phases; results['relay']=relay.snapshot()
+    # Preserve the wall-clock FPS gate, including startup. The first picture
+    # can arrive before or after the sender reports live to the controller.
+    results['firstFrameRelativeToBaselineMs'] = (received['frames'][0]['wall'] - phases[0]['start']) * 1000
     raw=report/'receiver'/(received['id']+'.h264')
     decoded=run([ffmpeg,'-v','error','-i',raw,'-f','null','-'], timeout=40)
     results['rawDecode']={'returncode':decoded.returncode,'stderr':decoded.stderr.decode(errors='replace')}
@@ -38,6 +43,8 @@ try:
         phase['frames']=len(frames)
         phase['maxPtsGapMs']=max((b['pts']-a['pts'])*1000 for a,b in zip(frames,frames[1:]))
         phase['fps']=len(frames)/(phase['end']-phase['start'])
+        duration = frames[-1]['pts'] - frames[0]['pts']
+        phase['timestampFps'] = (len(frames)-1)/duration if duration > 0 else 0
         phase['nonIncreasingPts']=sum(b['pts']<=a['pts'] for a,b in zip(frames,frames[1:]))
     command('record.stop'); until(lambda:not state()['recording']['program_active'], 'record stop')
     time.sleep(1); results['recordingTiming']=analyze(output)

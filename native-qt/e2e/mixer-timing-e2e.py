@@ -8,7 +8,7 @@ exec(Path(__file__).with_name('mixer-desktop-e2e.py').read_text().split('class F
 helpers=Path(__file__).with_name('mixer-production-e2e.py').read_text()
 exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import functools,re,psutil,numpy as np,urllib.request
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+ffmpeg=package_ffmpeg
 root=psutil.Process(args.pid);results={'cases':[]};server=None
 
 def ff(*options):
@@ -81,11 +81,11 @@ try:
     requested=os.environ.get('STUDIO_TIMING_CASES','').split(',')
     if requested!=['']:cases=[c for c in cases if c[0] in requested]
     for name,kind,width,height,fps,transparent in cases:
-        remove_sources(('QA ',));choose_dialog(window,'canvasFormat',f'{width}x{height} / {fps} fps')
+        remove_sources(('QA ',));canvas_format(f'{width}x{height} / {fps} fps')
         value=str(fixture) if kind.startswith('Video') else f'http://127.0.0.1:{server.server_port}/player.html'
         add_source(kind,'QA timing',value,transparent=transparent);time.sleep(3)
         path=report/(name+'.mkv');press('studioRecord');dialog=window.child_window(title='Record Program',control_type='Window');dialog.wait('visible')
-        dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(path));dialog.child_window(title='Save',control_type='Button').click_input();wait_recording(True)
+        filename_field(dialog).set_edit_text(str(path));dialog.child_window(title='Save',control_type='Button').click_input();wait_recording(True)
         before=usage();started=time.perf_counter();samples=[]
         for _ in range(int(os.environ.get('STUDIO_TIMING_SECONDS','25'))):
             time.sleep(1);s=state();samples.append({'seconds':time.perf_counter()-started,'recording':s['recording'],'source':[{k:v[k] for k in ('frames','peak','error')} for v in s['sources'] if v['name']=='QA timing']})

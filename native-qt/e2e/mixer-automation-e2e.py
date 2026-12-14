@@ -13,8 +13,11 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--report',required=True)
 parser.add_argument('--package',default='dist/desktop-studio-portable')
 parser.add_argument('--mediamtx',default=os.environ.get('MEDIAMTX_PATH'))
-parser.add_argument('--warm-whip-relay',action='store_true',
-                    help='Prime the private MediaMTX RTSP reader before recording WHIP. Default is a cold reader.')
+relay_mode=parser.add_mutually_exclusive_group()
+relay_mode.add_argument('--warm-whip-relay',action='store_true',
+                        help='Prime the private WHIP relay and wait 700 ms. Default is a cold reader.')
+relay_mode.add_argument('--ready-whip-relay',action='store_true',
+                        help='Request the private RTSP track description and wait for both packet counters to advance.')
 args=parser.parse_args()
 report=Path(args.report).resolve();report.mkdir(parents=True,exist_ok=True)
 package=Path(args.package).resolve();cli=package/'tools/mcp/studio-cli.mjs'
@@ -88,15 +91,15 @@ def visible_windows(pid):
 
 WHIP_RELAY_PRIME_MS=700
 
-def prime_whip_reader(port):
-    # Match Game Capture's opt-in receiver workaround. Give the on-demand
-    # RTSP path time to observe both tracks before PLAY requests RTP-Info.
-    # Only this private receiver changes. The publisher and timestamps do not.
-    url=f'rtsp://127.0.0.1:{port}/qa-whip'
+def describe_whip_reader(port, path):
+    url=f'rtsp://127.0.0.1:{port}/{path}'
     with socket.create_connection(('127.0.0.1',port),timeout=5) as conn:
         conn.sendall(f'DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n'.encode('ascii'))
         with conn.makefile('rb') as response:
-            assert response.readline(4096).startswith(b'RTSP/1.0 200 '), 'WHIP path unavailable'
+            status=response.readline(4096)
+            # The sender can be live before MediaMTX advertises its tracks.
+            if status.startswith(b'RTSP/1.0 404 '):return False
+            assert status.startswith(b'RTSP/1.0 200 '), 'WHIP path unavailable'
             size=0
             for _ in range(64):
                 line=response.readline(4096)
@@ -105,8 +108,26 @@ def prime_whip_reader(port):
                     size=int(line.split(b':',1)[1])
             assert 0<size<=1024*1024
             sdp=response.read(size)
-            assert len(sdp)==size and b'm=audio ' in sdp and b'm=video ' in sdp
-    time.sleep(WHIP_RELAY_PRIME_MS/1000)
+            assert len(sdp)==size
+            return b'm=audio ' in sdp and b'm=video ' in sdp
+
+def prime_whip_reader(port, path):
+    # DESCRIBE initializes the on-demand RTSP path. Wait for media on both
+    # tracks before PLAY requests RTP-Info. Do not adjust any timestamps.
+    if not (args.warm_whip_relay or args.ready_whip_relay):return 0
+    until(lambda:describe_whip_reader(port,path),'WHIP relay tracks',15)
+    if args.warm_whip_relay:
+        time.sleep(WHIP_RELAY_PRIME_MS/1000)
+        return WHIP_RELAY_PRIME_MS
+    started=time.monotonic()
+    before=state()['output']
+    while time.monotonic()-started<5:
+        current=state()['output']
+        assert current['live'], 'WHIP stopped during receiver startup'
+        if all(current[key]-before[key]>=3 for key in ('video_packets','audio_packets')):
+            return round(1000*(time.monotonic()-started))
+        time.sleep(.02)
+    raise AssertionError('WHIP audio or video did not advance after DESCRIBE')
 try:
     target=cli_call('launch','--headless','--show',str(show));owned.append(psutil.Process(target['pid']))
     assert state()['headless'];command('workspace.set',mode='single')
@@ -192,18 +213,14 @@ paths:
         assert mtx.poll() is None,'MediaMTX fixture exited before publishing: '+(report/'mediamtx.log').read_text(errors='replace')[-2000:]
         for protocol,url in [('rtmp',f'rtmp://127.0.0.1:{rtmp}/qa-rtmp'),('whip',f'http://127.0.0.1:{whip}/qa-whip/whip')]:
             simultaneous=report/(protocol+'-independent.mkv');command('record.start',path=str(simultaneous))
-            command('output.configure',protocol=protocol,url=url,encoder='auto')
+            mode=os.environ.get('STUDIO_WHIP_ENCODER','auto') if protocol=='whip' else 'auto'
+            command('output.configure',protocol=protocol,url=url,encoder=mode)
             command('output.start');until(lambda:state()['output']['live'],protocol+' live')
             assert api('/diagnostics')['video']['configured_bitrate_kbps']==3000
             received=report/(protocol+'-received.mkv')
             if protocol=='whip':
-                results['whipReceiverWarmupMs']=WHIP_RELAY_PRIME_MS if args.warm_whip_relay else 0
-                if args.warm_whip_relay:
-                    # The sender's live state can precede the relay advertising
-                    # its two tracks. A DESCRIBE in that interval gets a 404.
-                    until(lambda:"is publishing to path 'qa-whip'" in
-                          (report/'mediamtx.log').read_text(errors='replace'),'Relay tracks',15)
-                    prime_whip_reader(rtsp)
+                results['whipEncoder']=state()['output']['encoder']
+                results['whipReceiverWarmupMs']=prime_whip_reader(rtsp,'qa-whip')
             for attempt in range(10):
                 rx=run([ffmpeg,'-v','warning','-y','-rtsp_transport','tcp','-i',f'rtsp://127.0.0.1:{rtsp}/qa-{protocol}','-t','6','-map','0','-c','copy',received],timeout=35)
                 received.with_suffix('.log').write_bytes(rx.stderr)
@@ -215,6 +232,14 @@ paths:
             assert state()['recording']['active']
             command('record.stop');until(lambda:not state()['recording']['busy'],'recording finalized')
             results['outputs'].extend([decode(received),decode(simultaneous)])
+            if protocol=='whip':
+                # The QSV duplicate at a keyframe boundary produced no mux
+                # warning. Check actual decoded timestamps on both paths.
+                import runpy
+                inspect=runpy.run_path(str(Path(__file__).with_name('mixer-verify-timeline.py')))['inspect']
+                results['whipTiming']=[inspect(ffmpeg,p) for p in (received,simultaneous)]
+                for timing in results['whipTiming']:
+                    assert not timing['nonpositiveIntervals'] and not timing['decodeErrorBytes'],timing
         mtx.terminate();mtx.wait(timeout=10);log.close()
     class BrowserFixture(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

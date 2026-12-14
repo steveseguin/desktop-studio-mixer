@@ -8,18 +8,17 @@ exec(Path(__file__).with_name('mixer-desktop-e2e.py').read_text().split('class F
 import hashlib,os,sys,uuid
 sys.path.insert(0,str(Path('.cache/mixer-qa').resolve()))
 from playwright.sync_api import sync_playwright
-profile=Path(os.environ['LOCALAPPDATA'])/'VideoMixer/browser'
+profile=Path(os.environ.get('VIDEO_MIXER_DATA_DIR') or Path(os.environ['LOCALAPPDATA'])/'VideoMixer')/'browser'
 show=show_path
 session='mixerqa'+uuid.uuid4().hex[:20]
 window.child_window(title='Studio',control_type='TabItem').click_input()
 studio_mode()
 scene('Break');press('takeScene')
-remove_sources(('Social chat',))
+remove_sources(('Chat overlay',))
 scene('Opening'); press('takeScene')
-press('socialChat'); prompt=window.child_window(title='Social Stream Ninja',control_type='Window')
-prompt.child_window(control_type='Edit').set_edit_text(session); prompt.child_window(title='OK',control_type='Button').invoke()
+connect_social_stream(session)
 time.sleep(3); press('interactSource'); time.sleep(3)
-data=json.loads(show.read_text()); source=next(s for s in data['sources'] if s['name']=='Social chat')
+data=json.loads(show.read_text()); source=next(s for s in data['sources'] if s['kind']=='chat')
 def page_for(pw,id,part):
     try: safe_id=str(uuid.UUID(id))
     except ValueError: safe_id=hashlib.sha256(id.encode()).hexdigest()

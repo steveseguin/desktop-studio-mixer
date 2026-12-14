@@ -5,7 +5,7 @@ helpers=Path(__file__).with_name('mixer-production-e2e.py').read_text()
 exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import numpy as np, urllib.request, ctypes, psutil
 from pywinauto.keyboard import send_keys
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+ffmpeg=package_ffmpeg
 results={};foreground=None
 def state():
     d=json.loads(Path(os.environ['STUDIO_E2E_DISCOVERY']).read_text())
@@ -16,7 +16,7 @@ def ff(*args):
     assert r.returncode==0,r.stderr.decode(errors='replace');return r.stdout
 def record(name):
     path=report/(name+'.mkv');press('studioRecord');dialog=window.child_window(title='Record Program',control_type='Window');dialog.wait('visible')
-    field=dialog.child_window(title='File name:',control_type='Edit');field.set_edit_text(str(path));field.set_focus();field.type_keys('{ENTER}');wait_recording(True)
+    field=filename_field(dialog);field.set_edit_text(str(path));field.set_focus();field.type_keys('{ENTER}');wait_recording(True)
     time.sleep(3.5);press('studioRecord');wait_recording(False)
     ff('-v','error','-i',path,'-fps_mode','passthrough','-enc_time_base','1:1000000','-f','null','-')
     pcm=np.frombuffer(ff('-v','error','-i',path,'-vn','-ac','2','-ar','48000','-f','f32le','-'),np.float32).reshape(-1,2)[48000:120000]
@@ -40,15 +40,15 @@ try:
     window.capture_as_image().save(str(report/'private-break.png'));press('privateBreak');assert not state()['private_break'];assert np.max(record('resumed'))>.09
     assert state()['recording']['remaining_seconds_estimate']>0
     # Export through the same file dialogs a user uses after a show.
-    press('recordingFiles');item=next(c for top in app.windows() for c in top.descendants(control_type='MenuItem') if c.window_text()=='Export recording as MP4...');item.click_input()
-    dialog=window.child_window(title='Choose recording to export',control_type='Window');dialog.wait('visible');field=dialog.child_window(title='File name:',control_type='Edit');field.set_edit_text(str(report/'channels-0.mkv'));field.set_focus();field.type_keys('{ENTER}')
-    dialog=window.child_window(title='Export MP4 (original recording preserved)',control_type='Window');dialog.wait('visible');dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(report/'export.mp4'));dialog.child_window(title='Save',control_type='Button').click_input()
+    recording_menu('Export recording as MP4...')
+    dialog=window.child_window(title='Choose recording to export',control_type='Window');dialog.wait('visible');field=filename_field(dialog);field.set_edit_text(str(report/'channels-0.mkv'));field.set_focus();field.type_keys('{ENTER}')
+    dialog=window.child_window(title='Export MP4 (original recording preserved)',control_type='Window');dialog.wait('visible');filename_field(dialog).set_edit_text(str(report/'export.mp4'));dialog.child_window(title='Save',control_type='Button').click_input()
     deadline=time.time()+30
     while state()['recording']['exporting'] and time.time()<deadline:time.sleep(.2)
     assert state()['recording']['export_status'].startswith('MP4 saved:'),state()['recording'];ff('-v','error','-i',report/'export.mp4','-f','null','-')
     results['mp4Export']='GUI export completed and MP4 decoded; original MKV retained'
     # Configure actual OS hotkeys, then focus an unrelated visible window.
-    press('globalHotkeys');dialog=window.child_window(title='Global hotkeys',control_type='Window');dialog.wait('visible')
+    studio_tool('Hotkeys...');dialog=window.child_window(title='Global hotkeys',control_type='Window');dialog.wait('visible')
     enabled(control('globalHotkeysEnabled',dialog),True);dialog.child_window(title='Save',control_type='Button').click_input();time.sleep(.5)
     foreground=subprocess.Popen([__import__('sys')._base_executable,'-c',"import tkinter as t; w=t.Tk();w.title('QA foreground game');w.geometry('420x180+80+80');t.Label(w,text='Studio must respond while this window has focus').pack();w.mainloop()"],creationflags=subprocess.CREATE_NO_WINDOW)
     other=Application(backend='uia').connect(process=foreground.pid,timeout=15).window(title='QA foreground game');other.wait('visible');other.set_focus()
@@ -62,7 +62,7 @@ try:
     send_keys('{t up}{VK_MENU up}{VK_CONTROL up}');time.sleep(.2);assert not state()['private_talkback']
     results['globalHotkeys']='break/resume, microphone mute/unmute, scene selection and held talkback passed with another app focused'
     foreground.terminate();foreground.wait();foreground=None
-    window.set_focus();press('globalHotkeys');dialog=window.child_window(title='Global hotkeys',control_type='Window');enabled(control('globalHotkeysEnabled',dialog),False);dialog.child_window(title='Save',control_type='Button').click_input()
+    window.set_focus();studio_tool('Hotkeys...');dialog=window.child_window(title='Global hotkeys',control_type='Window');enabled(control('globalHotkeysEnabled',dialog),False);dialog.child_window(title='Save',control_type='Button').click_input()
     window.capture_as_image().save(str(report/'production-controls.png'))
 finally:
     send_keys('{t up}{VK_MENU up}{VK_CONTROL up}')

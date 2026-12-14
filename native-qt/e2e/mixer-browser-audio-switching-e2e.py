@@ -33,7 +33,8 @@ try:
     until(lambda:track()['frames']>10,'Browser picture',45)
     initial=[p.pid for p in root.children() if '--studio-worker' in p.cmdline() and 'browser' in p.cmdline()]
     with sync_playwright() as pw:
-        port=int((Path(os.environ['LOCALAPPDATA'])/'VideoMixer/browser'/sid/'EBWebView/DevToolsActivePort').read_text().splitlines()[0])
+        data=Path(os.environ.get('VIDEO_MIXER_DATA_DIR') or Path(os.environ['LOCALAPPDATA'])/'VideoMixer')
+        port=int((data/'browser'/sid/'EBWebView/DevToolsActivePort').read_text().splitlines()[0])
         browser=pw.chromium.connect_over_cdp(f'http://127.0.0.1:{port}')
         page=next(p for c in browser.contexts for p in c.pages if f':{browser_server.server_port}/' in p.url)
         assert page.evaluate('getComputedStyle(document.body).backgroundColor')=='rgba(0, 0, 0, 0)'
@@ -70,10 +71,19 @@ try:
             assert decoded.returncode==0 and not decoded.stderr,decoded.stderr
             pcm=run([ffmpeg,'-v','error','-i',path,'-vn','-f','f32le','-ac','1','-ar','48000','-'],timeout=30);assert pcm.returncode==0
             samples=np.frombuffer(pcm.stdout,np.float32)[48000:96000];assert len(samples)==48000
-            tones={str(f):float(abs(np.sum(samples*np.exp(-2j*np.pi*f*np.arange(len(samples))/48000)))*2/len(samples)) for f in (440,880)}
+            # A 1 Hz WebAudio clock difference cancels an entire one-second
+            # correlation. Measure ten independent 100 ms windows instead.
+            windows=samples.reshape(10,4800)
+            tones={str(f):float(np.median(abs(windows@np.exp(-2j*np.pi*f*np.arange(4800)/48000))*2/4800)) for f in (440,880)}
             rms=float(np.sqrt(np.mean(samples*samples)))
-            passed=rms<.0001 if expected is None else tones[str(expected)]>.03 and tones[str(1320-expected)]<.002
-            result={'name':name,'expectedHz':expected,'amplitudes':tones,'rms':rms,'passed':passed};results['phases'].append(result)
+            minimum=float(np.sqrt(np.mean(samples.reshape(50,960)**2,axis=1).min()))
+            peak=int(np.argmax(abs(np.fft.rfft(samples))))
+            passed=rms<.0001 if expected is None else (
+                abs(peak-expected)<=3 and minimum>.005 and
+                tones[str(expected)]>.03 and tones[str(1320-expected)]<.002)
+            result={'name':name,'expectedHz':expected,'peakHz':peak,'amplitudes':tones,
+                    'rms':rms,'minimum20msRms':minimum,'passed':passed}
+            results['phases'].append(result)
             print(json.dumps(result),flush=True)
         assert [p.pid for p in root.children() if '--studio-worker' in p.cmdline() and 'browser' in p.cmdline()]==initial
         assert page.evaluate('getComputedStyle(document.body).backgroundColor')=='rgba(0, 0, 0, 0)'

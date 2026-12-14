@@ -2640,7 +2640,10 @@ struct MixerWidget::Impl {
         }
         monitorDevice->setCurrentIndex(selected);
         updateMonitorAvailability();
-        monitorDeviceKey.store(std::make_shared<const QString>(key));
+        // The audio thread uses pointer identity to detect a route change.
+        // Refreshing the list must not reopen a working named endpoint.
+        if (key == "default" || *monitorDeviceKey.load() != key)
+            monitorDeviceKey.store(std::make_shared<const QString>(key));
     }
     void updateMonitorAvailability() {
         const bool available = monitorDevice->currentIndex() >= 0 && monitorDevice->currentData().toInt() >= -1;
@@ -2650,7 +2653,10 @@ struct MixerWidget::Impl {
     }
     void refreshMonitorDevices() {
         if (monitorDevicesRefreshing) return;
-        if (!monitorDevice->count()) populateMonitorDevices({{-1, "Default Windows playback device", "default"}});
+        if (!monitorDevice->count()) {
+            monitorDevice->setPlaceholderText(studioText("Checking playback devices…"));
+            updateMonitorAvailability();
+        }
         monitorDevicesRefreshing = true;
         auto promise = std::make_shared<std::promise<std::vector<MonitorDevice>>>();
         auto future = std::make_shared<std::future<std::vector<MonitorDevice>>>(promise->get_future());
@@ -2886,8 +2892,11 @@ struct MixerWidget::Impl {
         auto *meter=new QProgressBar(&dialog);meter->setRange(0,100);meter->setTextVisible(false);
         meter->setAccessibleName(studioText("Program audio level"));meter->setMaximumHeight(14);audio->addWidget(meter,1);
         auto *sourceButton=button("Add source","setupSource",audio,&dialog);
-        auto *checks=note(box,{});
+        auto *checks=note(box,{});checks->setObjectName("setupChecks");
         auto *dest=new QHBoxLayout;box->addLayout(dest);
+        auto *refreshAudio=button("Refresh headphones","setupRefreshAudio",dest,&dialog);
+        refreshAudio->setToolTip(studioText("Check for headphones and playback devices without enabling Listen."));
+        QObject::connect(refreshAudio,&QPushButton::clicked,&dialog,[this]{ refreshMonitorDevices(); });
         auto *settings=button("Output settings","setupOutput",dest,&dialog);
         auto *compare=button("Compare encoders","setupCompare",dest,&dialog);
         auto *title=note(box,studioText("Private rehearsal"));
@@ -2975,7 +2984,14 @@ struct MixerWidget::Impl {
             QStringList details;
             details<<studioText("Sound · ")+(peak>.01 ? studioText("Program signal detected") : studioText("No signal right now. Check levels and mute."));
             if(desktop && windowAudio) details<<studioText("Desktop and window sound are both on. Check for doubled audio.");
-            details<<studioText("Listen · ")+(monitorEnable->isEnabled() ? monitorDevice->currentText() : studioText("No playback device. Connect headphones and refresh."));
+            refreshAudio->setEnabled(!monitorDevicesRefreshing);
+            QString listen=monitorDevice->currentText();
+            if (monitorDevicesRefreshing) listen=studioText("Checking playback devices…");
+            else if (!monitorEnable->isEnabled()) {
+                listen=monitorDevice->count()>1 ? studioText("Saved device unavailable. Choose another in Audio mixer.")
+                                              : studioText("No playback device. Connect headphones and refresh.");
+            }
+            details<<studioText("Listen · ")+listen;
             details<<studioText("Output · ")+q->property("destination").toString()+"  "+q->property("destinationCheck").toString();
             if(!lastOutputError.isEmpty()) details<<studioText("Last output error · ")+lastOutputError.left(150);
             checks->setText(details.join("\n"));
@@ -3643,7 +3659,11 @@ struct MixerWidget::Impl {
                 const auto error = monitor.error();
                 if (!error.isEmpty()) {
                         monitoring = false;
-                        QMetaObject::invokeMethod(q, [this, error] { monitorEnable->setChecked(false); message(error); }, Qt::QueuedConnection);
+                        QMetaObject::invokeMethod(q, [this, error] {
+                            monitorEnable->setChecked(false);
+                            refreshMonitorDevices();
+                            message(error);
+                        }, Qt::QueuedConnection);
                 }
                 const float level = masterGain.load()*monitorGain.load();
                 for (auto &sample : headphones) sample = std::clamp(sample*level, -0.98f, 0.98f);

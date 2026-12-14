@@ -44,8 +44,10 @@ bool EncoderWorker::encode(const video::CapturedFrame &f, video::EncodedPacket &
     for (auto it = result.begin(); it != result.end(); ++it) info[it.key()] = it.value();
     if (!result["ok"].toBool()) {
         const auto failure = video::EncodeFailureKind(result["failure"].toInt());
+        // OutputStalled already replaced the underlying FFmpeg process.
+        // Restarting the worker here would throw away its fresh pipeline.
         restartNeeded_ = !process.alive() || failure == video::EncodeFailureKind::ProcessExited ||
-            failure == video::EncodeFailureKind::OutputStalled || failure == video::EncodeFailureKind::IoFailure;
+            failure == video::EncodeFailureKind::IoFailure;
         return false;
     }
     packet.data.assign(bytes.begin(), bytes.end()); packet.pts = info["pts"].toInteger(); packet.dts = info["dts"].toInteger();

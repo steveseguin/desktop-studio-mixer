@@ -18,6 +18,16 @@ def close(dialog):
     time.sleep(.35)
 def bench():
     d=setup()
+    until(lambda: control('setupRefreshAudio',d).is_enabled(), 'Initial playback scan')
+    previous = state()['monitor']
+    click('setupRefreshAudio',d)
+    until(lambda: not state()['monitor']['refreshing'] and control('setupRefreshAudio',d).is_enabled(), 'Refresh headphones')
+    monitor = state()['monitor']
+    assert monitor['device'] == previous['device'] and not monitor['enabled']
+    if not any(device['available'] for device in monitor['devices']):
+        assert 'No playback device' in control('setupChecks',d).window_text()
+        error=api('/studio/command',{'command':'monitor.set','enabled':True},400)
+        assert 'unavailable' in error['error'] and not state()['monitor']['enabled']
     shot(d,'setup')
     click('setupCompare',d)
     b=modal('Compare encoders')

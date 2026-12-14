@@ -5,7 +5,7 @@ helpers=Path(__file__).with_name('mixer-production-e2e.py').read_text()
 exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import socket,psutil,numpy as np
 root=psutil.Process(args.pid);results={};server=None;logs=[]
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+ffmpeg=package_ffmpeg
 def port():
     with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
 rtmp,rtsp=port(),port()
@@ -57,7 +57,7 @@ try:
     add_source('Video / audio file','QA recovery media',str(media_fixture()))
     path=report/'recording-through-failures.mkv';press('studioRecord')
     dialog=window.child_window(title='Record Program',control_type='Window');dialog.wait('visible')
-    dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(path));dialog.child_window(title='Save',control_type='Button').click_input();wait_recording(True)
+    filename_field(dialog).set_edit_text(str(path));dialog.child_window(title='Save',control_type='Button').click_input();wait_recording(True)
     record_encoder=encoders()[0]
     server=start_server();configure('RTMP / RTMPS',f'rtmp://127.0.0.1:{rtmp}/qa');press('studioStartOutput');wait_output(True)
     files=[receive('before-failures')]

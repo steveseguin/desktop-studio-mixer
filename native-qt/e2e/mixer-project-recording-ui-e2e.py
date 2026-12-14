@@ -4,7 +4,7 @@ exec(Path(__file__).with_name('mixer-desktop-e2e.py').read_text().split('class F
 helpers=Path(__file__).with_name('mixer-production-e2e.py').read_text()
 exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import urllib.request,numpy as np,hashlib
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve();results={}
+ffmpeg=package_ffmpeg;results={}
 def state():
     d=json.loads(Path(os.environ['STUDIO_E2E_DISCOVERY']).read_text());return json.load(urllib.request.urlopen(urllib.request.Request(d['base_url']+'/studio/state',headers={'Authorization':'Bearer '+d['token']})))
 def wait(check):
@@ -18,7 +18,7 @@ def menu(button,title,split=False):
     else:press(button)
     item=next(x for top in app.windows() for x in top.descendants(control_type='MenuItem') if x.window_text()==title);item.click_input()
 def filename(title,path):
-    dialog=window.child_window(title=title,control_type='Window');dialog.wait('visible');field=dialog.child_window(title='File name:',control_type='Edit');field.set_edit_text(str(path));field.set_focus();field.type_keys('{ENTER}')
+    dialog=window.child_window(title=title,control_type='Window');dialog.wait('visible');field=filename_field(dialog);field.set_edit_text(str(path));field.set_focus();field.type_keys('{ENTER}')
 def full_decode(path):
     r=subprocess.run([str(ffmpeg),'-v','error','-i',str(path),'-map','0','-fps_mode:v','passthrough','-enc_time_base:v','1:1000000','-f','null','-'],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=50);assert r.returncode==0 and not r.stderr,r.stderr
 window.set_focus();window.child_window(title='Studio',control_type='TabItem').click_input();studio_mode(False);scene('Main')
@@ -34,13 +34,13 @@ press('renameScene');dialog=window.child_window(title='Rename scene',control_typ
 wait(lambda:'Episode scene' in active.read_text());assert Path(str(active)+'.backup.mixer.json').is_file()
 collection=report/'Collected project';menu('exportShow','Collect show and assets...',True);filename('New folder for collected show',collection)
 wait(lambda:not state()['show_collection']['busy']);assert (collection/'show.mixer.json').is_file(),state()['show_collection']
-menu('recordingFiles','Recording tracks...');dialog=window.child_window(title='Recording tracks',control_type='Window');dialog.wait('visible')
+recording_menu('Recording tracks...');dialog=window.child_window(title='Recording tracks',control_type='Window');dialog.wait('visible')
 enabled(control('record_audio_'+sid,dialog),True);enabled(control('record_video_'+sid,dialog),True);dialog.capture_as_image().save(str(report/'recording-tracks.png'));dialog.child_window(title='Save',control_type='Button').click_input()
 recording=report/'GUI recording.mkv';press('studioRecord');filename('Record Program',recording);wait_recording(True);wait(lambda:state()['recording']['separate_videos'][0]['active']);time.sleep(4)
 press('privateBreak');time.sleep(2);press('privateBreak');time.sleep(3);press('studioRecord');wait(lambda:not state()['recording']['busy'])
 full_decode(recording);iso=Path(state()['recording']['separate_videos'][0]['path']);full_decode(iso)
 metadata=subprocess.run([str(ffmpeg),'-hide_banner','-i',str(recording)],capture_output=True,text=True,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW);assert 'QA track' in metadata.stderr and 'Program' in metadata.stderr
-menu('recordingFiles','Export recording as MP4...');filename('Choose recording to export',recording);mp4=report/'GUI export.mp4';filename('Export MP4 (original recording preserved)',mp4)
+recording_menu('Export recording as MP4...');filename('Choose recording to export',recording);mp4=report/'GUI export.mp4';filename('Export MP4 (original recording preserved)',mp4)
 wait(lambda:not state()['recording']['exporting']);full_decode(mp4)
 window.capture_as_image().save(str(report/'project-recording.png'))
 results={'keyboardSeek':True,'activeSaveAsAndBackup':True,'collectAssets':True,'namedAudioTrack':True,'separateVideoDecoded':True,'multiAudioMp4Decoded':True};(report/'project-recording-ui.json').write_text(json.dumps(results,indent=2));print(json.dumps(results),flush=True)

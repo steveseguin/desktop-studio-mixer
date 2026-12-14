@@ -7,6 +7,9 @@ from pathlib import Path
 exec(Path(__file__).with_name('mixer-automation-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    target=')[0])
 
 local = report/'local'
+# This workflow creates two private LOCALAPPDATA roots. An inherited Studio
+# data override would send both runs to the same log and crash directories.
+os.environ.pop('VIDEO_MIXER_DATA_DIR',None)
 os.environ['LOCALAPPDATA'] = str(local)
 root = None
 results = {'executableSha256': hashlib.sha256((package/'desktop-studio.exe').read_bytes()).hexdigest()}

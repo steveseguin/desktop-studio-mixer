@@ -12,8 +12,8 @@ def dock_window():
         if win32process.GetWindowThreadProcessId(h)[1] in owned and win32gui.GetWindowText(h)==title and win32gui.GetWindowRect(h)[0]>-1000:found.append(h)
     win32gui.EnumWindows(visit,None);return found[0] if found else None
 try:
-    press('socialChat');prompt=window.child_window(title='Social Stream Ninja',control_type='Window')
-    prompt.child_window(control_type='Edit').set_edit_text('studioqa'+uuid.uuid4().hex);prompt.child_window(title='OK',control_type='Button').invoke();time.sleep(1)
+    connect_social_stream('studioqa'+uuid.uuid4().hex)
+    time.sleep(1)
     attempts=[]
     for _ in range(3):
         window.set_focus();press('interactSource');start=time.monotonic();end=start+15;hwnd=None

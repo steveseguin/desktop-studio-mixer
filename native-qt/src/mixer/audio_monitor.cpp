@@ -36,13 +36,12 @@ struct AudioMonitor::Impl {
 AudioMonitor::AudioMonitor() : impl_(std::make_unique<Impl>()) {}
 AudioMonitor::~AudioMonitor() { close(); }
 std::vector<MonitorDevice> AudioMonitor::devices() {
-    std::vector<MonitorDevice> result{{-1, "Default Windows playback device", "default"}};
+    std::vector<MonitorDevice> result;
     if (!ProcessWorker::inWorker()) {
         ProcessWorker worker;
         if (!worker.start("devices")) return result;
         const auto reply = worker.call({{"op", "outputs"}});
         if (!reply["ok"].toBool()) return result;
-        result.clear();
         for (const auto &value : reply["devices"].toArray()) {
             const auto d = value.toObject(); result.push_back({d["index"].toInt(), d["name"].toString(), d["id"].toString()});
         }
@@ -51,6 +50,7 @@ std::vector<MonitorDevice> AudioMonitor::devices() {
 #ifdef _WIN32
     const UINT count = waveOutGetNumDevs();
     if (!count) return {}; // WAVE_MAPPER has no default output to open.
+    result.push_back({-1, "Default Windows playback device", "default"});
     ComPtr<IMMDeviceEnumerator> enumerator;
     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
     for (UINT i = 0; i < count; ++i) {

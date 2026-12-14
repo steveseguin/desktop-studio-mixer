@@ -211,7 +211,8 @@ try:
         amd_recovered, _ = receive('receiver-amd-recovered')
         assert 'h264_amf' in state()['output']['encoder'], state()['output']['encoder']
     with sync_playwright() as pw:
-        debug = Path(os.environ['LOCALAPPDATA'])/'VideoMixer/browser'/browser_id/'EBWebView/DevToolsActivePort'
+        data = Path(os.environ.get('VIDEO_MIXER_DATA_DIR') or Path(os.environ['LOCALAPPDATA'])/'VideoMixer')
+        debug = data/'browser'/browser_id/'EBWebView/DevToolsActivePort'
         browser = pw.chromium.connect_over_cdp(f'http://127.0.0.1:{int(debug.read_text().splitlines()[0])}')
         page = next(p for context in browser.contexts for p in context.pages if str(browser_server.server_port) in p.url)
         def load(): page.evaluate("() => {const b=URL.createObjectURL(new Blob(['while(true){Math.sqrt(Math.random())}']));window.busy=Array.from({length:24},()=>new Worker(b));}")

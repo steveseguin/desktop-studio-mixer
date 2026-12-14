@@ -35,7 +35,9 @@ try:
     frequencies=400+50*np.arange(16)
     reference=np.exp(-2j*np.pi*frequencies[:,None]*np.arange(48000)[None,:]/48000)
     for n in range(16):
-        r=run([ffmpeg,'-v','error','-ss','5','-i',output,'-map',f'0:a:{n+1}','-t','1','-ac','1','-ar','48000','-f','f32le','-'],timeout=30);assert r.returncode==0
+        # Seek after decode. An input seek can start between AAC packets
+        # and truncate the measurement even on a continuous track.
+        r=run([ffmpeg,'-v','error','-i',output,'-ss','5','-map',f'0:a:{n+1}','-t','1','-ac','1','-ar','48000','-f','f32le','-'],timeout=30);assert r.returncode==0
         samples=np.frombuffer(r.stdout,np.float32);assert len(samples)==48000
         row=(abs(reference@samples)*2/48000).tolist();isolation.append(row)
         amplitude=row[n];assert amplitude>.10,(n,amplitude);measured.append(amplitude)

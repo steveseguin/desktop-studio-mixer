@@ -23,6 +23,8 @@ report.mkdir(parents=True, exist_ok=True)
 app = Application(backend='uia').connect(process=args.pid)
 window = app.window(title='Desktop Studio - Powered by VDO.Ninja')
 show_path = Path(os.environ.get('STUDIO_E2E_SHOW', str(Path(os.environ['LOCALAPPDATA'])/'VideoMixer/studio.mixer.json')))
+package_dir = Path(os.environ.get('STUDIO_E2E_PACKAGE', Path(__file__).resolve().parents[1] / 'dist/desktop-studio-portable'))
+package_ffmpeg = package_dir / 'ffmpeg/bin/ffmpeg.exe'
 
 
 def control(name, root=window):
@@ -47,7 +49,7 @@ def control(name, root=window):
             ancestor_ids.append(ancestor.element_info.automation_id or '')
             ancestor = ancestor.parent()
         ancestry = '.'.join(ancestor_ids)+'.'
-        for name in ('audioTracksScroll','sourcesPanelScroll','scenesPanelScroll','audioPanelScroll','studioWorkspaceScroll'):
+        for name in ('audioTracksScroll','sourcesPanelScroll','scenesPanelScroll','audioPanelScroll','studioWorkspaceScroll','mainScrollArea'):
             if '.'+name+'.' not in ancestry: continue
             viewport=next((c for c in elements if (c.element_info.automation_id or '').endswith('.'+name)),None)
             if not viewport: continue
@@ -80,11 +82,76 @@ def studio_mode(enabled=True):
     time.sleep(.3)
 
 
+def filename_field(dialog):
+    # Older builds used the Windows shell picker. Studio now uses QFileDialog.
+    native = dialog.child_window(title='File name:', control_type='Edit')
+    if native.exists(timeout=.2):
+        return native
+    return control('fileNameEdit', dialog)
+
+
+def click_menu_item(title):
+    # Qt popups have their own top-level accessibility tree.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        for top in app.windows():
+            for item in top.descendants(control_type='MenuItem'):
+                if item.window_text() == title and item.is_visible():
+                    item.click_input()
+                    time.sleep(.25)
+                    return
+        time.sleep(.1)
+    raise AssertionError(('Missing menu item', title))
+
+
+def studio_tool(title):
+    press('studioTools')
+    click_menu_item(title)
+
+
+def recording_menu(title):
+    if any((c.element_info.automation_id or '').endswith('.studioTools') for c in window.descendants()):
+        studio_tool('Recordings')
+    else:
+        press('recordingFiles')
+    click_menu_item(title)
+
+
+def connect_social_stream(session):
+    window.child_window(title='Advanced', control_type='Button').click_input()
+    click_menu_item('Connect an existing Social Stream setup')
+    prompt = window.child_window(title='Social Stream Ninja', control_type='Window')
+    prompt.child_window(control_type='Edit').set_edit_text(session)
+    prompt.child_window(title='OK', control_type='Button').click_input()
+    prompt.wait_not('visible')
+
+
+def canvas_format(choice=None):
+    choose_dialog(window, 'studioWorkspace', 'Advanced')
+    time.sleep(.3)
+    press('studioVideoSettings')
+    dialog = window.child_window(title='Video settings', control_type='Window')
+    dialog.wait('visible')
+    if choice is not None:
+        choose_dialog(dialog, 'canvasFormat', choice)
+    selected = control('canvasFormat', dialog).selected_text()
+    # Both the title bar and the button box expose a button named Close.
+    dialog.type_keys('{ESC}')
+    dialog.wait_not('visible')
+    return selected
+
+
 def wait_recording(active):
     deadline = time.monotonic()+40
+    text = 'Recording status was not displayed'
     while time.monotonic()<deadline:
-        text = control('recordingStatus').window_text()
-        if active and text.startswith('Recording:'): return
+        # The recording label is hidden until the save dialog closes.
+        try:
+            text = control('recordingStatus').window_text()
+        except StopIteration:
+            time.sleep(.2)
+            continue
+        if active and 'Recording:' in text: return  # The clock precedes the file name.
         if not active and 'saved' in text.lower(): return
         time.sleep(.2)
     raise AssertionError(text)
@@ -96,7 +163,17 @@ def color(name):
 
 
 def scene(name):
-    control('sceneList').child_window(title=name, control_type='ListItem').select()
+    scenes = control('sceneList')
+    # Qt can omit scrolled-out rows from UI Automation. Scroll without
+    # selecting intermediate scenes, which would take them live in single mode.
+    row = scenes.child_window(title=name, control_type='ListItem')
+    if not row.exists(timeout=.25):
+        scenes.wheel_mouse_input(wheel_dist=64, coords=(12, 12))
+        for _ in range(64):
+            if row.exists(timeout=.15):
+                break
+            scenes.wheel_mouse_input(wheel_dist=-1, coords=(12, 12))
+    row.select()
     time.sleep(0.4)
 
 
@@ -106,7 +183,7 @@ def near(actual, expected):
 
 def media_fixture():
     """Private moving video and tone; no dependency on another workflow's files."""
-    ffmpeg = Path(__file__).resolve().parents[1] / 'dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe'
+    ffmpeg = package_ffmpeg
     clip = report / 'fixture.mp4'
     subprocess.run([str(ffmpeg), '-hide_banner', '-loglevel', 'error', '-y',
                     '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30',
@@ -243,14 +320,20 @@ try:
     # Record the mixer at its native composition size/cadence.
     select('resolutionSelect', '1280x720')
     select('fpsSelect', '30')
+    assert 'Record to file' in control('outputSelect').selected_text()
     press('goLiveButton')
     time.sleep(5)
     window.child_window(title='Studio', control_type='TabItem').click_input()
     time.sleep(3)
+    assert control('studioStartOutput').window_text() == 'STOP RECORDING'
     results['recording_path'] = str(output)
-    assert output.exists() and output.stat().st_size > 10000, 'Recording did not produce media'
+    assert output.exists(), 'Recording did not start'
     # Mute at the actual channel strip, then switch scenes while recording.
-    window.child_window(title='Mute', control_type='CheckBox').toggle()
+    source_id = next(s['id'] for s in json.loads(show_path.read_text(encoding='utf-8'))['sources']
+                     if s['name'] == 'Loopback browser')
+    mute = control('audio_mute_' + source_id)
+    mute.click_input()
+    assert mute.get_toggle_state()
     time.sleep(3)
     scene('Break')
     press('takeScene')
@@ -258,6 +341,15 @@ try:
     press('mixerOutput')
     press('goLiveButton')
     time.sleep(4)
+    # Windows may report zero length until the writer closes the handle.
+    assert output.stat().st_size > 10000, 'Recording did not produce media'
+    subprocess.run([str(package_ffmpeg), '-v', 'error', '-xerror', '-i', str(output),
+                    '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'], check=True, timeout=60)
+    from array import array
+    pcm = array('f', subprocess.check_output([str(package_ffmpeg), '-v', 'error', '-i', str(output),
+                '-vn', '-ac', '1', '-ar', '8000', '-f', 'f32le', 'pipe:1'], timeout=30))
+    assert len(pcm) >= 80000 and max(map(abs, pcm[16000:32000])) > .02, 'Missing browser audio'
+    assert max(map(abs, pcm[-16000:])) < .001, 'Muted audio remained in recording'
     results['record_and_stop'] = 'passed'
     window.capture_as_image().save(str(report / 'recording-stopped.png'))
 finally:

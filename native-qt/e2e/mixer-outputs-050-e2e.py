@@ -6,21 +6,14 @@ exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import socket
 import numpy as np
 results={}; receiver=None
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+ffmpeg=package_ffmpeg
 window.set_focus();window.child_window(title='Studio',control_type='TabItem').click_input();studio_mode(False)
 
-def recording(active):
-    deadline=time.time()+45
-    while time.time()<deadline:
-        text=control('recordingStatus').window_text()
-        if active and text.startswith('Recording:'):return
-        if not active and 'saved' in text.lower():return
-        time.sleep(.3)
-    raise AssertionError(text)
+recording = wait_recording
 
 def record(path):
     press('studioRecord');dialog=window.child_window(title='Record Program',control_type='Window');dialog.wait('visible')
-    dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(path))
+    filename_field(dialog).set_edit_text(str(path))
     dialog.child_window(title='Save',control_type='Button').invoke();recording(True)
 
 def decode(path):
@@ -38,7 +31,7 @@ try:
     scene('Main')
     remove_sources(('QA ',))
     add_source('Video / audio file','QA output media',str(media_fixture()))
-    choose_dialog(window,'canvasFormat','1280x720 / 30 fps');time.sleep(1)
+    canvas_format('1280x720 / 30 fps');time.sleep(1)
     enabled(control('virtualCamera'),True);time.sleep(2)
     probe=subprocess.run([str(ffmpeg),'-hide_banner','-loglevel','error','-f','dshow','-video_size','1280x720','-framerate','30','-i','video=Desktop Studio Virtual Camera','-frames:v','45','-f','framemd5','-'],capture_output=True,text=True,timeout=25)
     (report/'virtual-camera.txt').write_text(probe.stdout+'\n'+probe.stderr)
@@ -47,7 +40,7 @@ try:
     assert len(frames)==45 and len({line.split(',')[-1] for line in frames})>20
     results['virtual_camera']={'decodedFrames':len(frames),'distinctFrames':len({line.split(',')[-1] for line in frames})}
     enabled(control('virtualCamera'),False);press('unregisterCamera')
-    choose_dialog(window,'canvasFormat',os.environ.get('STUDIO_OUTPUT_FORMAT','1280x720 / 30 fps'))
+    canvas_format(os.environ.get('STUDIO_OUTPUT_FORMAT','1280x720 / 30 fps'))
     with socket.socket() as reservation:reservation.bind(('127.0.0.1',0));port=reservation.getsockname()[1]
     received=report/'srt.mkv';log=(report/'srt.log').open('w')
     receiver=subprocess.Popen([str(ffmpeg),'-hide_banner','-y','-i',f'srt://127.0.0.1:{port}?mode=listener&latency=120000','-t','22','-map','0','-c','copy',str(received)],stdout=log,stderr=log,creationflags=subprocess.CREATE_NO_WINDOW)

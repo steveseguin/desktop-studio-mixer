@@ -127,6 +127,48 @@ With the Program writer suspended during Stop, ending Desktop Studio at both six
 
 With [MediaMTX 1.22.1](https://github.com/bluenviron/mediamtx/releases/tag/v1.22.1), 3 of 4 cold WHIP-to-RTSP captures had duplicate video timestamps. Enabling [absolute timestamps](https://mediamtx.org/docs/features/absolute-timestamps) on the private relay still produced duplicates in 4 of 4 cold captures. Priming the reader for 700 ms produced 8 clean captures across those two configurations. The cold-start issue remains open.
 
+## December 14 packaged rerun
+
+### Two-hour stream
+
+The packaged Windows build ran two private RTMP destinations with two remote browser guests, local media, chat and a Quick Sync recording. The secondary receiver recovered from four planned outages. The primary stayed live with zero reconnects. Both were live when the run ended after 7,200.8 seconds.
+
+The complete Program file and 12 replays decoded without errors, duplicate timestamps or backward timestamps. Program contained 216,134 frames, including preroll. The largest video interval was 34 ms and the largest audio interval was 21.33 ms. The app reported 137 dropped frames and 101 repeats at the last checkpoint, including 36 drops before the first checkpoint. These counters describe the live pipeline. A continuous file timeline can include replacement pictures.
+
+Independent checks sampled both guests' moving markers five times per second. Each marker was visible in all 36,023 samples, with at most 0.4 seconds between detected movements. All three audio tones were present in each of 3,602 complete two-second windows.
+
+### Recording and recovery
+
+- All 20 combinations of the CPU and GPU compositors, five encoder modes and 1080p30 or 1080p60 passed. The encoder choices were Auto, NVIDIA NVENC, Intel Quick Sync, AMD AMF and software.
+- Eight landscape and portrait formats across all five encoder modes kept the final scene when stopping immediately after a cut. While several workloads ran together, one 720×1280 Auto recording averaged 59.38 fps at a 60 fps target. It missed the additional 0.25 fps tolerance. With those workloads finished, all 40 repeats met that tolerance. The largest clock difference was 1 ms and the largest end-of-file audio/video difference was 55 ms.
+- The 10-minute run recorded Program and four isolated videos with 16 source audio tracks. All 21 audio streams went silent on private break. All five files decoded with increasing timestamps, a maximum video interval of 34 ms, and audio/video ends within 32 ms. Both receiver samples decoded.
+- In the Windows GUI, Studio opened a minute-long interrupted MKV with no duration, explained why seeking was unavailable and exported a playable MP4. Middle and near-end seeks worked, playback resumed and the original recording hash was unchanged.
+- All 18 Windows desktop workflows passed in a single run. They covered projects and recording tracks, encrypted SRT, media cues, laptop layouts, chat and featured overlays, channel routing, themes, portrait shows, reconnects, conflicting hotkeys, six-channel input, recovery playback, browser capture and timing. The ten timing cases included both opaque browser video and a transparent overlay. These workflows used private fixtures and the packaged app.
+- Setup showed no playback device after a refresh and rejected an attempt to enable monitoring on this host. Playback through physical headphones and switching a working device during a show still need a machine with an active Windows playback endpoint.
+
+### WHIP publishing and relay playback
+
+Quick Sync was sending H.264 parameter sets twice at keyframes. The second copy appeared at the end of the preceding picture. With the redundant header insertion removed, 339 consecutive pictures arrived at a direct receiver exactly 3,000 ticks apart on a 90 kHz clock. The raw stream decoded without errors.
+
+The [automation workflow](../native-qt/e2e/mixer-automation-e2e.py) still checks a cold RTSP reader by default. That check produced three non-monotonic timestamp warnings with MediaMTX 1.22.1. To compare startup paths, use a separate, empty report folder per invocation.
+
+```powershell
+python native-qt/e2e/mixer-automation-e2e.py --package $package --report "$report/cold" --mediamtx $mediamtx
+python native-qt/e2e/mixer-automation-e2e.py --package $package --report "$report/ready" --mediamtx $mediamtx --ready-whip-relay
+```
+
+The second command requests the RTSP description, checks that both tracks exist, then waits for Studio to send at least three more packets on each track. This is a receiver diagnostic. The [relay's RTP-Info implementation](https://github.com/bluenviron/gortsplib/blob/v5.7.1/server_stream_format.go#L55-L80) depends on having sent a packet. Sender counters alone cannot prove arrival. Eight fresh starts across Auto, NVENC, AMF and Quick Sync took 79–281 ms after DESCRIBE and produced no duplicate or backward video timestamps. The longest frame interval was 34 ms. Set `STUDIO_WHIP_ENCODER=qsv` to exercise Quick Sync explicitly. The existing `--warm-whip-relay` option still uses a fixed 700 ms delay.
+
+### Loss and reconnection
+
+The [independent aiortc receiver](../native-qt/e2e/mixer-whip-reference-e2e.py) decoded all five encoder modes under 1% packet loss with 25 ms jitter. Two of four direct Quick Sync runs missed the initial 28 fps threshold. The first picture in those two runs arrived 844 and 890 ms into the baseline window. Both had 30 fps picture timestamps once video arrived. The report keeps the original wall-clock threshold and separately records first-picture timing and timestamp cadence.
+
+The [MediaMTX-to-RTSP captures](../native-qt/e2e/mixer-udp-fault-e2e.py) showed damaged H.264 pictures under the same impairment with every encoder mode. The original Auto runs recorded retransmissions and no repair cache misses. Loss alone sometimes reproduced the damage. Jitter alone did not reproduce that particular error. These observations narrow down the failure path but do not identify which component is responsible.
+
+The ready-reader option now repeats the track check after an outage. The first recovery run without that step had non-monotonic timestamps on AMD and NVIDIA. With the check, some relay captures still failed other quality criteria. An AMF capture had a 132 ms audio/video offset against a 120 ms limit. Two recovered captures had invalid frame identifiers for the first second even though FFmpeg reported no decode errors. All 1,800 identifiers in the source were valid. Keep the frame and timing checks enabled when investigating. SRT passed the loss and recovery sequence. Prefer SRT on an unreliable contribution link when both ends support it.
+
+Set `STUDIO_WHIP_ENCODER` to `auto`, `qsv`, `amf`, `nvenc` or `software` for both receivers. Use `STUDIO_UDP_PROTOCOLS=whip` to isolate WHIP and `STUDIO_UDP_DIAGNOSTIC=1` for separate loss and jitter phases. Each invocation needs its own report directory.
+
 ## Release boundaries
 
 The local certificate signs a development build. Windows rejects its chain. The distribution check refused to package it with `-RequireTrustedSignature`. Use a trusted publisher identity before release and check the signed installer on a clean Windows machine. See [Microsoft signing options](https://learn.microsoft.com/en-ca/windows/apps/package-and-deploy/code-signing-options).

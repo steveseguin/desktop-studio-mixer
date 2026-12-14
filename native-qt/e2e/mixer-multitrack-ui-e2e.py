@@ -39,25 +39,13 @@ def run(*argv):
                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=90)
 
 
-def menu(title):
-    # Current releases put recordings under Tools; older packages expose a button.
-    if any((c.element_info.automation_id or '').endswith('.studioTools') for c in window.descendants()):
-        press('studioTools')
-        submenu = next(item for top in app.windows() for item in top.descendants(control_type='MenuItem')
-                       if item.window_text() == 'Recordings')
-        submenu.click_input(); time.sleep(.25)
-    else:
-        press('recordingFiles')
-    item = next(item for top in app.windows() for item in top.descendants(control_type='MenuItem')
-                if item.window_text() == title)
-    item.click_input()
+menu = recording_menu
 
 
 def filename(title, path):
     dialog = window.child_window(title=title, control_type='Window')
     dialog.wait('visible')
-    field = dialog.child_window(title='File name:', control_type='Edit')
-    if not field.exists(timeout=.5): field = control('fileNameEdit', dialog)
+    field = filename_field(dialog)
     field.set_edit_text(str(path)); field.set_focus(); field.type_keys('{ENTER}')
 
 

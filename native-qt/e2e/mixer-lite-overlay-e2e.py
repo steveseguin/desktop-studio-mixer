@@ -31,6 +31,7 @@ try:
     owned.append(psutil.Process(target['pid']))
     window=Application(backend='uia').connect(process=target['pid']).window(title='Desktop Studio - Powered by VDO.Ninja')
     window.wait('ready',timeout=15)
+    command('workspace.set',mode='single')
     control('socialStreamLite',window).invoke()
     dialog=window.child_window(title='Social Stream Lite',control_type='Window')
     dialog.wait('ready',timeout=6)
@@ -56,20 +57,42 @@ try:
         hidden=image('program','hidden.png')
         window.set_focus()
         row=next(x for x in window.descendants(control_type='ListItem') if 'Lite chat' in x.window_text())
+        sources=control('mixerSources',window)
+        sources.capture_as_image().save(report/'sources.png')
         row.click_input(coords=(11,row.rectangle().height()//2))
         until(lambda:state()['sources'][0]['on_program'],'Overlay on Program')
         time.sleep(5)
         empty=image('program','empty.png')
         assert ImageChops.difference(hidden,empty).getbbox() is None
         assert dock.locator('[data-mid]').count()==0
+        path=report/'lite.mkv'
+        command('record.start',path=str(path))
+        until(lambda:state()['recording']['duration_ms']>=1000,'Recording empty overlay')
         lite.locator('#session-test').click()
         dock.locator('[data-mid]').first.wait_for(state='visible',timeout=30000)
         time.sleep(2)
         after=image('program','message.png')
         assert dock.locator('[data-mid]').count()==1
         assert ImageChops.difference(empty,after).getbbox()
+        command('record.stop')
+        until(lambda:not state()['recording']['busy'],'Finalizing Lite recording')
+        # Verify that the actual recording changes where the message appears.
+        # Check contrast against the empty slate to tolerate H.264 rounding.
+        before=np.asarray(empty.convert('L'),dtype=np.int16)
+        test=np.asarray(after.convert('L'),dtype=np.int16)
+        mask=np.abs(test-before)>50
+        assert mask.sum()>50
+        def captured(second):
+            result=run([ffmpeg,'-v','error','-i',path,'-ss',second,'-frames:v','1',
+                        '-vf',f'scale={empty.width}:{empty.height}','-pix_fmt','gray','-f','rawvideo','-'],timeout=20)
+            assert not result.returncode and not result.stderr
+            return np.frombuffer(result.stdout,np.uint8).reshape(before.shape)
+        blank=captured('0.4')
+        message=captured(str(state()['recording']['duration_ms']/1000-.5))
+        assert np.abs(blank[mask]-before[mask]).mean()<12
+        assert np.abs(message[mask]-test[mask]).mean()<np.abs(message[mask]-before[mask]).mean()
         assert json.loads(show.read_text(encoding='utf-8'))['sources'][0]['locator']==overlay
-        print('PASS: private setup, preserved link, hidden source, transparent empty overlay, one test row and Program pixels')
+        print('PASS: private setup, preserved link, transparent overlay and one test message on Program and in the MKV')
 finally:
     if target:
         cli_call('quit')

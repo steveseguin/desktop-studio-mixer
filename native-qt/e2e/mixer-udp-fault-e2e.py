@@ -7,6 +7,7 @@ STUDIO_CLOCK_FIXTURE can reuse the 60-second clock from the quality workflow.
 STUDIO_UDP_PROTOCOLS defaults to srt,whip. STUDIO_UDP_DIAGNOSTIC=1 isolates
 packet loss from jitter. A receiver decode failure keeps the run red and saves
 the remaining clip analyses; transport survival alone is not a quality pass.
+STUDIO_WHIP_ENCODER selects the WHIP encoder for both relay and direct runs.
 STUDIO_UDP_RECOVERY=1 also checks settled SRT reception and a clean restart.
 STUDIO_UDP_STARTUPS=N repeats clean WHIP starts; STUDIO_MTX_ABSOLUTE=1
 cross-checks the receiver's absolute-timestamp setting without changing defaults.
@@ -26,14 +27,23 @@ results = {'executableSha256': hashlib.sha256((package/'desktop-studio.exe').rea
 root = mtx = log = relay = signal_server = None
 receivers = []; initial_workers = set(); started = time.monotonic(); cpu_previous = {}
 
+allocated_ports = set()
+
 def port():
-    # Windows reserves different UDP/TCP ranges; check both before using a port.
+    # Let Windows choose a free TCP port first. Sequential ephemeral UDP
+    # ports can all fall in a reserved TCP range on the same machine.
     for _ in range(100):
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-            udp.bind(('127.0.0.1', 0)); candidate = udp.getsockname()[1]
-            with socket.socket() as tcp:
-                try: tcp.bind(('127.0.0.1', candidate)); return candidate
-                except OSError: pass
+        with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            tcp.bind(('127.0.0.1', 0))
+            candidate = tcp.getsockname()[1]
+            if candidate in allocated_ports:
+                continue
+            try:
+                udp.bind(('127.0.0.1', candidate))
+            except OSError:
+                continue
+            allocated_ports.add(candidate)
+            return candidate
     raise RuntimeError('No private UDP/TCP port available')
 
 class UdpRelay:
@@ -201,6 +211,10 @@ def dwell(seconds):
     save()
 
 def receive(protocol, label, seconds=14):
+    # A blackout can recreate the relay path. A successful DESCRIBE at
+    # startup does not establish readiness for this new RTSP reader.
+    if protocol=='whip' and (label in ('baseline','restored') or label.startswith('startup-')):
+        results['protocols'][protocol].setdefault('receiverWarmupMs',[]).append(prime_whip_reader(rtsp_port,'whip'))
     path = report/f'{protocol}-{label}.mkv'; began = time.monotonic(); deadline = began+60
     attempts = 0
     while time.monotonic() < deadline:
@@ -260,7 +274,8 @@ try:
             threading.Thread(target=signal_server.serve_forever,daemon=True).start()
             url = f'http://127.0.0.1:{signal_server.server_port}/whip/whip'
         else: url = f'srt://127.0.0.1:{relay.front.getsockname()[1]}?streamid=publish:srt'
-        command('output.configure',protocol=protocol,url=url,encoder='auto',bitrate_kbps=3500,latency_ms=300)
+        mode = os.environ.get('STUDIO_WHIP_ENCODER', 'auto') if protocol == 'whip' else 'auto'
+        command('output.configure',protocol=protocol,url=url,encoder=mode,bitrate_kbps=3500,latency_ms=300)
         command('output.start'); until(lambda: state()['output']['live'], protocol+' live',50)
         details['encoder'] = state()['output']['encoder']; print(protocol+' baseline',flush=True)
         receive(protocol,'baseline')

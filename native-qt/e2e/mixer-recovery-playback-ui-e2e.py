@@ -6,7 +6,7 @@ exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import urllib.request,hashlib
 results={};original=Path(os.environ['STUDIO_RECOVERY_INPUT']).resolve()
 original_hash=hashlib.sha256(original.read_bytes()).hexdigest()
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+ffmpeg=package_ffmpeg
 
 def state():
     d=json.loads(Path(os.environ['STUDIO_E2E_DISCOVERY']).read_text())
@@ -23,7 +23,7 @@ def track(name):return next(s for s in state()['sources'] if s['name']==name)
 
 def filename(title,path):
     dialog=window.child_window(title=title,control_type='Window');dialog.wait('visible')
-    field=dialog.child_window(title='File name:',control_type='Edit');field.set_edit_text(str(path));field.set_focus();field.type_keys('{ENTER}')
+    field=filename_field(dialog);field.set_edit_text(str(path));field.set_focus();field.type_keys('{ENTER}')
 
 window.set_focus();window.child_window(title='Studio',control_type='TabItem').click_input();studio_mode(False);scene('Main')
 try:
@@ -39,8 +39,7 @@ try:
         dialog.capture_as_image().save(str(report/'raw-mkv-recovery-hint.png'));dialog.type_keys('{ESC}')
         results['missingDurationExplained']=True
     remove('QA interrupted MKV')
-    press('recordingFiles')
-    item=next(x for top in app.windows() for x in top.descendants(control_type='MenuItem') if x.window_text()=='Export recording as MP4...');item.click_input()
+    recording_menu('Export recording as MP4...')
     filename('Choose recording to export',original)
     exported=report/'Recovered recording.mp4';filename('Export MP4 (original recording preserved)',exported)
     wait(lambda:not state()['recording']['exporting'],'MP4 export')

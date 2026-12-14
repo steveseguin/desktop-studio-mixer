@@ -8,7 +8,7 @@ results={}
 window.set_focus();window.child_window(title='Studio',control_type='TabItem').click_input();studio_mode(False);scene('Main')
 add_source('Color','QA upper','#d02020');add_source('Color','QA lower','#2020d0');press('layout-Stacked')
 for choice,index in [('1080x1920 / 30 fps',4),('720x1280 / 30 fps',5),('720x1280 / 60 fps',6),('1080x1920 / 60 fps',7)]:
-    choose_dialog(window,'canvasFormat',choice);time.sleep(.7)
+    canvas_format(choice);time.sleep(.7)
     frame=control('previewCanvas').capture_as_image();w=min(frame.width,frame.height*9/16);h=w*16/9;left=(frame.width-w)/2;top=(frame.height-h)/2
     for x in (.1,.5,.9):
         near(frame.getpixel((int(left+w*x),int(top+h/4)))[:3],(208,32,32));near(frame.getpixel((int(left+w*x),int(top+3*h/4)))[:3],(32,32,208))
@@ -23,10 +23,10 @@ scene('Main');press('fadeScene');time.sleep(.7)
 source_row('QA upper').select();choose_dialog(window,'layerFit','Fill');control('cropLeft').iface_range_value.SetValue(10);press('takeScene')
 time.sleep(.7);assert abs(control('cropLeft').iface_range_value.CurrentValue-10)<.1
 path=report/'portrait.mixer.json';press('exportShow');dialog=window.child_window(title='Save show (includes source URLs and invite links)',control_type='Window');dialog.wait('visible')
-dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(path));dialog.child_window(title='Save',control_type='Button').click_input();time.sleep(.5)
-choose_dialog(window,'canvasFormat','1280x720 / 30 fps');press('importShow');dialog=window.child_window(title='Open show',control_type='Window');dialog.wait('visible')
-filename=dialog.child_window(title='File name:',control_type='Edit');filename.set_edit_text(str(path));filename.set_focus();filename.type_keys('{ENTER}');time.sleep(1)
-assert '1080x1920 / 60 fps' in control('canvasFormat').selected_text();scene('Main');source_row('QA upper').select()
+filename_field(dialog).set_edit_text(str(path));dialog.child_window(title='Save',control_type='Button').click_input();time.sleep(.5)
+canvas_format('1280x720 / 30 fps');press('importShow');dialog=window.child_window(title='Open show',control_type='Window');dialog.wait('visible')
+filename=filename_field(dialog);filename.set_edit_text(str(path));filename.set_focus();filename.type_keys('{ENTER}');time.sleep(1)
+assert '1080x1920 / 60 fps' in canvas_format();scene('Main');source_row('QA upper').select()
 assert control('layerFit').selected_text()=='Fill' and abs(control('cropLeft').iface_range_value.CurrentValue-10)<.1
 results['persistence']='1080x1920/60, crop, Fill and stacked geometry survived export/open'
 (report/'portrait.json').write_text(json.dumps(results,indent=2));print(json.dumps(results),flush=True)

@@ -20,7 +20,7 @@ def track():return next(s for s in state()['sources'] if s['name']=='QA responsi
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Page);threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
     window.set_focus();window.child_window(title='Studio',control_type='TabItem').click_input();studio_mode(False);scene('Main')
-    choose_dialog(window,'canvasFormat','720x1280 / 30 fps')
+    canvas_format('720x1280 / 30 fps')
     add_source('Browser /','QA responsive browser',f'http://127.0.0.1:{server.server_port}/',transparent=True)
     deadline=time.time()+40
     while track()['frames']<10 and time.time()<deadline:time.sleep(.3)
@@ -31,9 +31,9 @@ try:
     assert np.count_nonzero(np.max(abs(after.astype(int)-before.astype(int)),axis=2)>12)>100
     window.capture_as_image().save(str(report/'portrait-safe-area.png'))
     recording=report/'portrait-guide.mkv';press('studioRecord');dialog=window.child_window(title='Record Program',control_type='Window');dialog.wait('visible')
-    field=dialog.child_window(title='File name:',control_type='Edit');field.set_edit_text(str(recording));field.set_focus();field.type_keys('{ENTER}');wait_recording(True)
+    field=filename_field(dialog);field.set_edit_text(str(recording));field.set_focus();field.type_keys('{ENTER}');wait_recording(True)
     time.sleep(3);press('studioRecord');wait_recording(False)
-    ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+    ffmpeg=package_ffmpeg
     r=subprocess.run([str(ffmpeg),'-v','error','-ss','1','-i',str(recording),'-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-'],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=30)
     assert r.returncode==0 and not r.stderr,r.stderr
     pixels=np.frombuffer(r.stdout,np.uint8).reshape(1280,720,3)

@@ -2678,12 +2678,11 @@ class VideoEncoder::Impl {
         }
         if (config_.codec == VideoCodec::H264) {
             args.push_back("-bsf:v");
-            // AMF emits its live SPS/PPS after the AUD (-header_spacing 1).
-            // Its initialization extradata can have different VUI metadata.
-            // dump_extra prepends that stale SPS before the AUD, attaching it
-            // to the preceding access unit in our pipe parser. External
-            // outputs then reconnect on every GOP as the SPS alternates.
-            args.push_back(encoderName == "h264_amf"
+            // AMF and QSV already emit SPS/PPS after the keyframe AUD.
+            // dump_extra would put another copy before the AUD, on the
+            // preceding picture's timestamp. This can change AMF's VUI
+            // mid-GOP or give a relayed QSV keyframe the previous PTS.
+            args.push_back(encoderName == "h264_amf" || encoderName == "h264_qsv"
                 ? "h264_metadata=aud=insert"
                 : "h264_metadata=aud=insert,dump_extra=freq=keyframe");
             args.push_back("-f");
@@ -3592,18 +3591,12 @@ class VideoEncoder::Impl {
             } else if (enqueueResult == ExternalEnqueueResult::OutputStalled) {
                 spdlog::warn(
                     "[FFmpegEncoder] FFmpeg accepted input without producing output; restarting the bounded identity pipeline");
+                // OutputStalled rejects this input after a successful local
+                // restart. Escalate to the worker only if recovery failed.
+                const bool recovered = recoverExternalFfmpegNvenc();
                 lastEncodeFailureKind_.store(
-                    EncodeFailureKind::OutputStalled,
+                    recovered ? EncodeFailureKind::OutputStalled : EncodeFailureKind::ProcessExited,
                     std::memory_order_relaxed);
-                if (recoverExternalFfmpegNvenc()) {
-                    // restartExternalFfmpegNvenc() clears its own transient
-                    // status on success. Preserve the rejection observed by
-                    // this encode call so callers can distinguish the bounded
-                    // stall from an ordinary no-output-yet timeout.
-                    lastEncodeFailureKind_.store(
-                        EncodeFailureKind::OutputStalled,
-                        std::memory_order_relaxed);
-                }
             } else if (enqueueResult == ExternalEnqueueResult::Backpressure) {
                 spdlog::warn("[FFmpegEncoder] FFmpeg input queue is full; skipping frame while encoder catches up");
                 lastEncodeFailureKind_.store(EncodeFailureKind::Backpressure, std::memory_order_relaxed);

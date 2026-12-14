@@ -5,7 +5,7 @@ helpers=Path(__file__).with_name('mixer-production-e2e.py').read_text()
 exec(helpers[helpers.index('def source_row'):helpers.index('\nclass Fixture')])
 import re,shutil,numpy as np
 from PIL import Image
-ffmpeg=Path('dist/desktop-studio-portable/ffmpeg/bin/ffmpeg.exe').resolve()
+ffmpeg=package_ffmpeg
 results={};bundle=report/'show-bundle';assets=bundle/'assets';assets.mkdir(parents=True)
 
 def ff(*options):
@@ -15,7 +15,7 @@ def ff(*options):
 
 def record(path):
     press('studioRecord');dialog=window.child_window(title='Record Program',control_type='Window');dialog.wait('visible')
-    dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(path))
+    filename_field(dialog).set_edit_text(str(path))
     dialog.child_window(title='Save',control_type='Button').click_input();wait_recording(True)
 
 def audio(path):
@@ -62,13 +62,13 @@ try:
     add_source('Video / audio file','QA podcast',str(assets/'podcast.wav'))
     add_source('Image','QA cover',str(assets/'cover.png'));near(color('previewCanvas'),(208,32,32))
     press('exportShow');dialog=window.child_window(title='Save show (includes source URLs and invite links)',control_type='Window');dialog.wait('visible')
-    show=bundle/'podcast.mixer.json';dialog.child_window(title='File name:',control_type='Edit').set_edit_text(str(show));dialog.child_window(title='Save',control_type='Button').click_input();time.sleep(1)
+    show=bundle/'podcast.mixer.json';filename_field(dialog).set_edit_text(str(show));dialog.child_window(title='Save',control_type='Button').click_input();time.sleep(1)
     saved=json.loads(show.read_text());local=[s['locator'] for s in saved['sources'] if s['kind'] in ('image','media')]
     assert local and all(x.startswith('assets/') for x in local),local
     moved=report/'relocated-bundle';shutil.copytree(bundle,moved)
     Image.new('RGB',(640,360),(32,32,208)).save(moved/'assets/cover.png')
     press('importShow');dialog=window.child_window(title='Open show',control_type='Window');dialog.wait('visible')
-    filename=dialog.child_window(title='File name:',control_type='Edit');filename.set_edit_text(str(moved/'podcast.mixer.json'));filename.set_focus();filename.type_keys('{ENTER}');time.sleep(3)
+    filename=filename_field(dialog);filename.set_edit_text(str(moved/'podcast.mixer.json'));filename.set_focus();filename.type_keys('{ENTER}');time.sleep(3)
     scene('Main');near(color('previewCanvas'),(32,32,208))
     record(report/'podcast-relocated.mkv');time.sleep(5);window.capture_as_image().save(str(report/'podcast-relocated.png'));press('studioRecord');wait_recording(False)
     _,pcm=audio(report/'podcast-relocated.mkv');tone=float(np.median(abs(pcm@np.exp(-2j*np.pi*2000*np.arange(480)/48000))*2/480))

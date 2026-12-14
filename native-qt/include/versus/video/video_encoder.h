@@ -42,7 +42,7 @@ enum class EncodeFailureKind {
     None,
     Timeout,
     Backpressure,
-    OutputStalled,
+    OutputStalled, // Input rejected, external pipeline successfully restarted.
     ProcessExited,
     IoFailure,
     InvalidInput,

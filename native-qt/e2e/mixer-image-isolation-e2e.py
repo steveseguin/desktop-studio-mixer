@@ -17,9 +17,21 @@ def picture(name):
     data=api('/studio/screenshot',{'target':'program','max_width':640})
     file=report/(name+'.png');file.write_bytes(base64.b64decode(data['data']))
     return Image.open(file).convert('RGB')
+def worker_pids(kind):
+    # Short-lived image workers can exit between listing and reading their
+    # command line. A missing long-lived media PID must still fail the check.
+    pids=set()
+    for child in root.children():
+        try:
+            args=child.cmdline()
+        except psutil.NoSuchProcess:
+            continue
+        if '--studio-worker' in args and kind in args:pids.add(child.pid)
+    return pids
+
 def healthy_running():
     s=state();assert s['recording']['program_active'] and s['output']['live']
-    assert {p.pid for p in root.children() if '--studio-worker' in p.cmdline() and 'media' in p.cmdline()}==media_pids
+    assert worker_pids('media')==media_pids
     return s
 try:
     overlay=Image.new('RGBA',(256,144),(0,0,0,0));ImageDraw.Draw(overlay).rectangle((64,36,191,107),fill=(20,200,50,255));overlay.save(report/'transparent.png')
@@ -34,7 +46,8 @@ try:
     healthy=command('source.add',kind='media',name='Healthy media',locator=str(Path(args.fixture).resolve()))['id']
     command('audio.set',source=healthy,followsScene=False)
     until(lambda:source_state(healthy)['frames']>30 and state()['master_peak']>.01,'media')
-    media_pids={p.pid for p in root.children() if '--studio-worker' in p.cmdline() and 'media' in p.cmdline()}
+    media_pids=worker_pids('media')
+    assert media_pids
     background=command('source.add',kind='color',name='Background',locator='#285ab4')['id']
     command('layer.set',source=background,x=0,y=0,w=1,h=1)
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
@@ -67,7 +80,7 @@ try:
     time.sleep(1);assert len(state()['sources'])==2
     results['cancelledLoads']=12
     for fault in ('kill','hang'):
-        until(lambda:not any('--studio-worker' in p.cmdline() and 'image' in p.cmdline() for p in root.children()),'prior image workers stopped',25)
+        until(lambda:not worker_pids('image'),'prior image workers stopped',25)
         found=threading.Event();stop_scan=threading.Event();victim=[]
         def intercept():
             while not stop_scan.is_set():
