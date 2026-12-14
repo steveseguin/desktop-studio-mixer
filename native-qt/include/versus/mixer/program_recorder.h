@@ -29,10 +29,14 @@ public:
     QString path() const { std::lock_guard lock(mutex_); return path_; }
     int64_t remainingSeconds() const { return remainingSeconds_; }
     uint64_t dropped() const { return dropped_; }
+    uint64_t startupReplaced() const { return startupReplaced_; }
+    int64_t durationMs() const { return durationMs_; }
     uint64_t repeated() const { return repeated_; }
 private:
     std::atomic<bool> running_{false}, busy_{false};
     std::atomic<uint64_t> dropped_{0};
+    std::atomic<uint64_t> startupReplaced_{0};
+    std::atomic<int64_t> durationMs_{0};
     std::atomic<uint64_t> repeated_{0};
     std::atomic<int64_t> remainingSeconds_{-1};
     std::atomic<std::shared_ptr<output::Session>> session_;
@@ -40,6 +44,7 @@ private:
     QString encoder_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;
+    bool waitingForFirstFrame_ = true; // mutex_
     QImage pending_;
     int64_t timestamp_ = 0;
     QString status_;

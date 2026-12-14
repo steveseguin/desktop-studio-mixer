@@ -100,6 +100,7 @@ struct Session::Impl {
     std::thread worker;
     mutable std::mutex mutex;
     std::condition_variable ready;
+    bool finishing = false; // mutex, recording only
     std::deque<Packet> queue;
     size_t queuedBytes = 0;
     std::string queueFailure = "Output stalled; reconnecting with fresh media.";
@@ -112,15 +113,17 @@ struct Session::Impl {
     void setState(State state, const std::string &message) {
         std::lock_guard lock(mutex);
         current.state = state; current.message = message;
+        if (finishing && state == State::Error) ready.notify_all();
     }
     void clearQueue() {
         std::lock_guard lock(mutex);
         queue.clear(); queuedBytes = 0;
+        if (finishing) ready.notify_all();
     }
     bool push(Packet packet) {
         if (stopping.load() || suspended.load() || packet.data.isEmpty()) return false;
         std::lock_guard lock(mutex);
-        if (current.state == State::Error) return false;
+        if (finishing || stopping.load() || current.state == State::Error) return false;
         if (queuedBytes + size_t(packet.data.size()) > kMaximumQueueBytes ||
             (!queue.empty() && packet.pts - queue.front().pts > kMaximumQueueAge100ns)) {
             queueFailure = "Output queue exceeded its bound (" + std::to_string(queuedBytes/1024) + " KiB, " +
@@ -143,6 +146,7 @@ struct Session::Impl {
         if (restartRequested.load()) throw OutputError(queueFailure.c_str());
         if (queue.empty()) return false;
         packet = std::move(queue.front()); queue.pop_front(); queuedBytes -= size_t(packet.data.size());
+        if (finishing && queue.empty()) ready.notify_all();
         return true;
     }
     void count(const Packet &packet) {
@@ -386,7 +390,7 @@ struct Session::Impl {
                     if (!codec.isEmpty()) break;
                 }
             }
-            if (stopping.load()) return;
+            if (codec.isEmpty() || (stopping.load() && config.protocol != Protocol::Recording)) return;
             while (!initialAudio.empty() && initialAudio.front().pts < first.pts - 2000000) initialAudio.pop_front();
             int64_t epoch = first.pts;
             if (!initialAudio.empty()) epoch = std::min(epoch, initialAudio.front().pts);
@@ -700,6 +704,7 @@ bool Session::start() {
         std::lock_guard lock(impl_->mutex);
         if (!impl_->stopping.load()) return true;
         impl_->queue.clear(); impl_->queuedBytes=0;
+        impl_->finishing=false;
         impl_->restartRequested=false; impl_->suspended=false;
         impl_->stopping=false;
     }
@@ -713,10 +718,25 @@ bool Session::start() {
     return true;
 }
 void Session::stop() {
-    { std::lock_guard lock(impl_->mutex); impl_->stopping.store(true); }
+    bool timedOut = false;
+    {
+        std::unique_lock lock(impl_->mutex);
+        // A file has two queues, one in the app and one in the isolated
+        // writer. Let both consume their final batch before closing FFmpeg.
+        // Network outputs retain immediate cancellation on disconnect.
+        if (impl_->config.protocol == Protocol::Recording && !impl_->stopping.load()) {
+            impl_->finishing = true;
+            timedOut = !impl_->ready.wait_for(lock, std::chrono::milliseconds(750), [&] {
+                return impl_->queue.empty() || impl_->current.state == State::Error;
+            });
+        }
+        impl_->stopping.store(true);
+    }
     impl_->ready.notify_all();
     if (second_) second_->stop();
     if (impl_->worker.joinable()) impl_->worker.join();
+    if (timedOut && status().state != State::Error)
+        impl_->setState(State::Error, "Recording writer timed out while saving the final packets. Check the end of the file.");
 }
 bool Session::wantsVideo() const {
     if (second_ && second_->wantsVideo()) return true;

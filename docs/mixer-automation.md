@@ -223,6 +223,14 @@ overwritten. Without `activate:true`, `show.open` loads into the current session
 and retains its autosave target. `show.save` exports to an explicit path without
 changing that target.
 
+`recording.duration_ms` counts Program video time from the first accepted
+picture through the end of the latest picture. It stays at zero while the
+encoder starts. Read the final value after `recording.busy` clears and check
+`recording.status` for any write failure. The cumulative `recording.dropped_frames`
+includes pictures replaced before the encoder took its first input. Subtract
+`recording.startup_replaced_frames` to match the drop count in Health.
+`recording.repeated_frames` counts recording slots that reused the last picture.
+
 Screenshots capture Program, Preview, or the app's widget tree, without OS desktop
 capture. Program includes transitions without editing handles. Hidden canvases
 refresh on demand. Width is bounded to 160–3840 pixels (default 1280), with one

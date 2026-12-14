@@ -2980,42 +2980,15 @@ class VideoEncoder::Impl {
             if (externalStdErrRead_) {
                 externalStderrThread_ = std::thread([this]() { externalStderrLoop(); });
             }
+            return true;
         } catch (const std::exception &e) {
             spdlog::warn("[FFmpegEncoder] Failed to start IO worker thread: {}", e.what());
-            {
-                std::lock_guard<std::mutex> lock(externalIoMutex_);
-                externalIoStopRequested_ = true;
-            }
-            externalIoCv_.notify_all();
-            if (externalWriterThread_.joinable()) {
-                externalWriterThread_.join();
-            }
-            if (externalReaderThread_.joinable()) {
-                externalReaderThread_.join();
-            }
-            if (externalStderrThread_.joinable()) {
-                externalStderrThread_.join();
-            }
-            return false;
         } catch (...) {
             spdlog::warn("[FFmpegEncoder] Failed to start IO worker thread (unknown exception)");
-            {
-                std::lock_guard<std::mutex> lock(externalIoMutex_);
-                externalIoStopRequested_ = true;
-            }
-            externalIoCv_.notify_all();
-            if (externalWriterThread_.joinable()) {
-                externalWriterThread_.join();
-            }
-            if (externalReaderThread_.joinable()) {
-                externalReaderThread_.join();
-            }
-            if (externalStderrThread_.joinable()) {
-                externalStderrThread_.join();
-            }
-            return false;
         }
-        return true;
+        // The caller closes stdin and stops FFmpeg before joining any
+        // partially started readers. A reader may be blocked in ReadFile.
+        return false;
     }
 
     static void logFfmpegStderrLine(std::string line) {
@@ -3105,13 +3078,12 @@ class VideoEncoder::Impl {
 
     void externalReaderLoop() {
         std::array<uint8_t, 65536> chunk = {};
+        // After stdin closes, FFmpeg can still flush several pictures.
+        // Drain both pipes until EOF so a full pipe cannot block its exit.
         for (;;) {
             HANDLE stdOutHandle = nullptr;
             {
                 std::lock_guard<std::mutex> lock(externalIoMutex_);
-                if (externalIoStopRequested_) {
-                    return;
-                }
                 stdOutHandle = externalStdOutRead_;
             }
 
@@ -3137,6 +3109,7 @@ class VideoEncoder::Impl {
 
             {
                 std::lock_guard<std::mutex> lock(externalIoMutex_);
+                if (externalIoStopRequested_) continue;
                 externalOutputBuffer_.insert(externalOutputBuffer_.end(), chunk.begin(), chunk.begin() + bytesRead);
             }
             externalIoCv_.notify_all();
@@ -3150,9 +3123,6 @@ class VideoEncoder::Impl {
             HANDLE stdErrHandle = nullptr;
             {
                 std::lock_guard<std::mutex> lock(externalIoMutex_);
-                if (externalIoStopRequested_) {
-                    break;
-                }
                 stdErrHandle = externalStdErrRead_;
             }
 

@@ -86,6 +86,47 @@ Recording began before and ended after the timed live interval. Its video timest
 
 The full automation workflow with the 700 ms private receiver option also passed, including simultaneous WHIP and local recording, browser recovery, MCP, keyboard controls and restart. The unprimed WHIP relay check continued to fail and is reported separately above.
 
+## Recording stops and short clips, December 14, 2026
+
+The long recording above prompted a shorter check. Change scenes about 105 ms before pressing Stop, then inspect every decoded picture for the new scene. On the previous package Quick Sync lost the entire cut. NVENC and AMF saved one picture each. All three files decoded successfully, so a decoder exit code alone would have missed this.
+
+The recorder now gives hardware encoders time to return delayed pictures and lets both recording queues finish writing. It only accepts timestamps through the last real submission. The encoder process can drain its output pipes during shutdown. Network destinations still stop independently.
+
+Each row below covers Quick Sync, NVENC, AMF, Auto and Software on this PC. All 40 MKVs ended on the correct scene, contained the 731 Hz tone and decoded with increasing timestamps. The files matched the requested dimensions and frame rates.
+
+| Canvas | Pictures of the last scene | Largest video interval | AMF Stop to idle |
+| --- | --- | --- | --- |
+| 1280 × 720 at 30 fps | 3 | 34 ms | 328 ms |
+| 1920 × 1080 at 30 fps | 3–4 | 34 ms | 328 ms |
+| 1920 × 1080 at 60 fps | 6–7 | 17 ms | 344 ms |
+| 1280 × 720 at 60 fps | 6–7 | 17 ms | 344 ms |
+| 1080 × 1920 at 30 fps | 2–4 | 34 ms | 188 ms |
+| 720 × 1280 at 30 fps | 3 | 34 ms | 360 ms |
+| 720 × 1280 at 60 fps | 6–7 | 17 ms | 328 ms |
+| 1080 × 1920 at 60 fps | 7–8 | 17 ms | 359 ms |
+
+At 720p30, the previous AMF Stop took 1,547 ms. These timings include polling the app for completion. The last audio sample in the three hardware recordings previously ended 102–123 ms after the timestamp of the last picture. With the fix that range was 14–33 ms at 720p30. This comparison uses the start of the last picture and includes AAC padding. It does not measure lip sync.
+
+The recording clock and rehearsal use encoded video time, including the last picture's display interval. The clock matched the rounded video duration within 1 ms across all 40 files. Health and Last recording separate startup replacements from later drops. The [automation guide](mixer-automation.md) explains the new duration and frame counters.
+
+Run [the late-cut workflow](../native-qt/e2e/mixer-record-stop-e2e.py) with a fresh report directory per run. Values `0` through `7` for `STUDIO_STOP_FORMAT` follow the table in order. Set `STUDIO_STOP_MODES` to the available modes on other machines, for example `qsv,software`.
+
+```powershell
+python native-qt/e2e/mixer-record-stop-e2e.py --package $package --report $report
+```
+
+### Recording under load
+
+The [combined workflow](../native-qt/e2e/mixer-combined-recording-e2e.py) ran for 129.6 measured seconds with a private RTMP stream, Program, 16 source audio tracks and four separate source videos. All five recordings and both receiver captures decoded. The largest Program video interval was 34 ms. All 16 expected tones were present after the private break. During the break, all 21 recorded audio streams were silent. No worker restarted. Windows exposed no playback device, so the workflow verified two rejected monitoring requests. Headphone playback remains unverified.
+
+Ending the Program writer unexpectedly left all four separate recordings running. In a separate abrupt-exit run, no file had playable video after 0.1 seconds. All five had video by the 0.7-second case. These observations are specific to this machine and run. A crash during startup can lose the opening.
+
+With the Program writer suspended during Stop, ending Desktop Studio at both six and sixty seconds left five decodable MKVs each time. After relaunch, the one-minute files exported to five MP4s with 1,800 pictures each. The recovered Program retained its mix and four separate tracks with the expected tones.
+
+### Receiver follow-up
+
+With [MediaMTX 1.22.1](https://github.com/bluenviron/mediamtx/releases/tag/v1.22.1), 3 of 4 cold WHIP-to-RTSP captures had duplicate video timestamps. Enabling [absolute timestamps](https://mediamtx.org/docs/features/absolute-timestamps) on the private relay still produced duplicates in 4 of 4 cold captures. Priming the reader for 700 ms produced 8 clean captures across those two configurations. The cold-start issue remains open.
+
 ## Release boundaries
 
 The local certificate signs a development build. Windows rejects its chain. The distribution check refused to package it with `-RequireTrustedSignature`. Use a trusted publisher identity before release and check the signed installer on a clean Windows machine. See [Microsoft signing options](https://learn.microsoft.com/en-ca/windows/apps/package-and-deploy/code-signing-options).

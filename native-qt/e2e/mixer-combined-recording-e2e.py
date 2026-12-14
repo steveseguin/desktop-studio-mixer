@@ -81,7 +81,16 @@ try:
         if action!=last_action:
             last_action=action
             command('workspace.set',mode='studio' if action%2 else 'single')
-            command('monitor.set',enabled=bool(action%2),gain=0)
+            available=any(d['available'] and d['id']==s['monitor']['device'] for d in s['monitor']['devices'])
+            if action%2 and not available:
+                # A machine without a playback endpoint must reject monitoring
+                # without interrupting Program, the isolated tracks or the stream.
+                error=api('/studio/command',{'command':'monitor.set','enabled':True,'gain':0},400)
+                assert 'unavailable' in error['error'] and not state()['monitor']['enabled']
+                results['monitorUnavailableRejections']=results.get('monitorUnavailableRejections',0)+1
+            else:
+                command('monitor.set',enabled=bool(action%2),gain=0)
+                if action%2:results['monitorEnableRequests']=results.get('monitorEnableRequests',0)+1
             command('production.set',privateBreak=False)
             picture=api('/studio/screenshot',{'target':'program','max_width':320});snapshots.append(hashlib.sha256(picture['data'].encode()).hexdigest())
             print(json.dumps({'seconds':round(sample['seconds']), 'privateMiB':round(sample['privateMiB'],1),'mainPrivateMiB':round(sample['mainPrivateMiB'],1),'droppedFrames':sample['droppedFrames']}),flush=True)

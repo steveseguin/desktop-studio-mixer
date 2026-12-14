@@ -645,8 +645,18 @@ struct MixerWidget::Impl {
         return {};
     }
     static QString elapsedLabel(const QElapsedTimer &timer) {
-        const qint64 secs=timer.isValid()?timer.elapsed()/1000:0;
+        return durationLabel(timer.isValid()?timer.elapsed():0);
+    }
+    static QString durationLabel(qint64 milliseconds) {
+        const qint64 secs=milliseconds/1000;
         return QString("%1:%2:%3").arg(secs/3600,2,10,QChar('0')).arg((secs/60)%60,2,10,QChar('0')).arg(secs%60,2,10,QChar('0'));
+    }
+    QString recordingCounters() const {
+        const auto startup=recorder.startupReplaced();
+        const auto dropped=recorder.dropped();
+        auto text=studioText(" · %1 dropped · %2 repeated").arg(dropped>=startup?dropped-startup:0).arg(recorder.repeated());
+        if(startup)text+=studioText(" · %1 replaced during startup").arg(startup);
+        return text;
     }
     static QLabel *note(QVBoxLayout *box,const QString &text) {
         auto *label=new QLabel(text);
@@ -705,7 +715,7 @@ struct MixerWidget::Impl {
                 text+="\n"+QString::number(info.size()/1048576.0,'f',1)+" MB";
                 if (recordingRecovery.pending().contains(file)) text+=studioText(" · Unfinished. Export a recovery copy.");
                 else if (file==path && current) {
-                    text+=studioText(" · %1 dropped · %2 repeated").arg(recorder.dropped()).arg(recorder.repeated());
+                    text+=" · "+durationLabel(recorder.durationMs())+recordingCounters();
                     text+="\n"+studioText("Audio tracks · Program");
                     if(!lastAudioNames.isEmpty()) text+=" · "+lastAudioNames.join(" · ");
                 }
@@ -865,8 +875,7 @@ struct MixerWidget::Impl {
             } else if(!lastOutputError.isEmpty())lines<<lastOutputError;
             manage->setVisible(out.destinations.size()==2);
             feeds->setText(lines.join("\n"));
-            const auto recordingInfo=recordingBusy()?recordingStatus->text()+"\n"+recorder.encoder()+
-                studioText(" · %1 dropped · %2 repeated").arg(recorder.dropped()).arg(recorder.repeated()):studioText("Recording off");
+            const auto recordingInfo=recordingBusy()?recordingStatus->text()+"\n"+recorder.encoder()+recordingCounters():studioText("Recording off");
             local->setText(recordingInfo+"\n"+
                 (replayArmed?studioText("Replay · %1s ready").arg(replay?replay->seconds():0):studioText("Replay off"))+"   "+clipStatus);
             lines.clear();
@@ -2926,10 +2935,9 @@ struct MixerWidget::Impl {
             rehearsal=path;
             // Owned by the workspace, so closing setup cannot leave it running.
             auto *watch=new QTimer(q);watch->setInterval(100);
-            QObject::connect(watch,&QTimer::timeout,q,[this,watch,path,started=QElapsedTimer{}]() mutable {
+            QObject::connect(watch,&QTimer::timeout,q,[this,watch,path] {
                 if (recorder.path()!=path || !recorder.active()) {watch->deleteLater();return;}
-                if(!started.isValid() && recorder.status().startsWith("Recording:")) started.start();
-                if((started.isValid() && started.elapsed()>=10000) || recordClock.elapsed()>25000) {
+                if(recorder.durationMs()>=10000 || recordClock.elapsed()>25000) {
                     recorder.requestStop();watch->deleteLater();
                 }
             });
@@ -2972,7 +2980,7 @@ struct MixerWidget::Impl {
             if(!lastOutputError.isEmpty()) details<<studioText("Last output error · ")+lastOutputError.left(150);
             checks->setText(details.join("\n"));
             if(!rehearsal.isEmpty() && recorder.path()==rehearsal)
-                feedback->setText(recordingBusy()?studioText("Rehearsal · ")+elapsedLabel(recordClock)+"   "+recorder.status():recorder.status());
+                feedback->setText(recordingBusy()?studioText("Rehearsal · ")+durationLabel(recorder.durationMs())+"   "+recorder.status():recorder.status());
             else if(busy) feedback->setText(studioText("Stop recording, replay, streaming, guest returns and local outputs to rehearse privately."));
         };
         QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(200);update();
@@ -3315,7 +3323,7 @@ struct MixerWidget::Impl {
         auto recordingState = recorder.status();
         const auto plan = recordingPlan.load();
         for (const auto &iso : plan->isos) recordingState += " | "+iso.recorder->status();
-        const auto recordingText = (recorder.active() ? elapsedLabel(recordClock)+"  " : QString()) + recordingState + (recorder.active() && remaining >= 0 ? QString(" / ~%1 min disk remaining").arg(remaining/(60*(1+2*plan->isos.size()))) : QString());
+        const auto recordingText = (recorder.active() ? durationLabel(recorder.durationMs())+"  " : QString()) + recordingState + (recorder.active() && remaining >= 0 ? QString(" / ~%1 min disk remaining").arg(remaining/(60*(1+2*plan->isos.size()))) : QString());
         if (recordingStatus->text() != recordingText) {
             recordingStatus->setText(recordingText); recordingStatus->setVisible(!recordingText.isEmpty());
             // Disk estimates remain readable without repeatedly interrupting
@@ -3950,6 +3958,7 @@ QJsonObject MixerWidget::controlState() const {
             {"encoder",i.replayArmed?(i.replayShared?i.recorder.encoder():i.memoryRecorder.encoder()):QString()}}},
         {"recording", QJsonObject{{"active", i.recordingActive()}, {"busy", i.recordingBusy()}, {"program_active",i.recorder.active()},
             {"mode",i.recordMode},{"encoder",i.recorder.encoder()},
+            {"duration_ms",qint64(i.recorder.durationMs())},{"startup_replaced_frames",qint64(i.recorder.startupReplaced())},
             {"audio_sources",QJsonArray::fromStringList(i.recordingPlan.load()->audioIds)}, {"audio_choices",audioChoices}, {"separate_videos",isoRecordings},
             {"status", i.recorder.status()}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}}},
         {"monitor", QJsonObject{{"enabled", i.monitorEnable->isChecked()}, {"device", i.monitorDevice->currentData(Qt::UserRole+1).toString()}, {"gain", i.monitorGain.load()}, {"refreshing", i.monitorDevicesRefreshing}, {"devices", monitorDevices}}},

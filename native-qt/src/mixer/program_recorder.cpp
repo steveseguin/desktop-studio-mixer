@@ -29,10 +29,12 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
     const auto error = memoryOnly ? std::string() : output::validateConfig(config);
     { std::lock_guard lock(mutex_);
       if (!error.empty()) { status_ = QString::fromStdString(error); return false; }
-      status_ = "Starting recording..."; path_ = path; pending_ = {};encoder_.clear(); }
+      status_ = "Starting recording..."; path_ = path; pending_ = {}; encoder_.clear();
+      waitingForFirstFrame_ = true; }
     tap(memoryOnly);
     remainingSeconds_ = -1;
-    running_ = true; busy_ = true; dropped_ = 0; repeated_ = 0;
+    dropped_ = 0; repeated_ = 0; startupReplaced_ = 0; durationMs_ = 0;
+    running_ = true; busy_ = true;
     worker_ = std::thread([this, config, width, height, fps, path,extraAudioTracks,mode,memoryOnly] {
         const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         auto setStatus = [this](const QString &text) { std::lock_guard lock(mutex_); status_ = text; };
@@ -71,6 +73,20 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                 bool wroteVideo = false;
                 using Clock = std::chrono::steady_clock;
                 const auto interval = app::outputFrameInterval(fps);
+                int64_t firstOutput = 0, lastInput = 0, lastOutput = 0;
+                const auto deliver = [&](video::EncodedPacket &packet) {
+                    lastEncoded = Clock::now();
+                    lastOutput = packet.sourceTimestamp;
+                    webrtc::EncodedVideoPacket out;
+                    out.data = std::move(packet.data);
+                    out.pts = lastOutput;
+                    out.isKeyframe = packet.isKeyframe;
+                    if (auto buffer = replay_.load()) buffer->picture(out.data, out.pts, out.isKeyframe);
+                    if (!memoryOnly && !session->sendVideo(out, width, height)) { ++dropped_; return; }
+                    if (!wroteVideo) firstOutput = lastOutput;
+                    wroteVideo = true;
+                    durationMs_ = (lastOutput - firstOutput + 10000000 / fps + 5000) / 10000;
+                };
                 // Allow normal render jitter before the first recording slot.
                 // Keep the file clock independent of source/UI stalls, just as
                 // the publishing pacer does. Repeats are exposed separately.
@@ -78,6 +94,8 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                 auto nextFrame = Clock::now();
                 video::detail::FrameWaiter frameWaiter;
                 QImage image;
+                video::CapturedFrame frame;
+                bool failed = false;
                 while (running_) {
                     if (image.isNull()) {
                         std::unique_lock lock(mutex_);
@@ -89,13 +107,16 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                     frameWaiter.waitUntil(nextFrame);
                     { std::unique_lock lock(mutex_);
                       if (!running_) break;
-                      if (!pending_.isNull()) { image = std::move(pending_); pending_ = {}; }
+                      if (!pending_.isNull()) {
+                          waitingForFirstFrame_ = false;
+                          image = std::move(pending_); pending_ = {};
+                      }
                       else if (!image.isNull()) ++repeated_; }
                     // Timestamp the recording slot, not an earlier render tick:
                     // a newly arrived picture must not be backdated by the grace.
                     const auto timestamp = app::outputFrameTimestamp100ns(nextFrame);
                     detail::ImageTrace::instance().record("record-write", image);
-                    if (session->status().state == output::State::Error) { setStatus(QString::fromStdString(session->status().message)); running_ = false; break; }
+                    if (session->status().state == output::State::Error) { setStatus(QString::fromStdString(session->status().message)); failed = true; running_ = false; break; }
                     if (!memoryOnly && std::chrono::steady_clock::now()-diskCheck > std::chrono::seconds(2)) {
                         diskCheck = std::chrono::steady_clock::now();
                         // Query the actual destination directory. QStorageInfo
@@ -107,25 +128,38 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                         const bool haveSpace = GetDiskFreeSpaceExW(directory.toStdWString().c_str(), &available, nullptr, nullptr);
                         remainingSeconds_ = haveSpace ? int64_t(available.QuadPart > 128*1024*1024 ? (available.QuadPart-128*1024*1024)*8/(uint64_t(settings.bitrate+256*media.audioTrackNames.size())*1000) : 0) : -1;
                         if (haveSpace && available.QuadPart < 128*1024*1024) {
-                            setStatus("Recording stopped: less than 128 MB disk space remains."); running_ = false; break;
+                            setStatus("Recording stopped: less than 128 MB disk space remains."); failed = true; running_ = false; break;
                         }
                     }
                     if (image.isNull()) continue;
-                    video::CapturedFrame frame; frame.width = image.width(); frame.height = image.height();
+                    frame.width = image.width(); frame.height = image.height();
                     frame.stride = image.bytesPerLine(); frame.timestamp = timestamp; frame.opaque = !image.hasAlphaChannel();
+                    lastInput = timestamp;
                     video::EncodedPacket packet;
                     if (encoder.encodeView(frame, {image.constBits(), size_t(image.sizeInBytes())}, packet)) {
-                        lastEncoded = std::chrono::steady_clock::now(); wroteVideo = true;
-                        webrtc::EncodedVideoPacket out; out.data = std::move(packet.data);
-                        out.pts = packet.sourceTimestamp; out.isKeyframe = packet.isKeyframe;
-                        if (auto buffer=replay_.load())buffer->picture(out.data,out.pts,out.isKeyframe);
-                        if (!memoryOnly && !session->sendVideo(out, width, height)) ++dropped_;
+                        deliver(packet);
                     } else if (std::chrono::steady_clock::now()-lastEncoded > std::chrono::seconds(10)) {
-                        setStatus("Recording stopped: video encoder stopped producing frames."); running_ = false;
+                        setStatus("Recording stopped: video encoder stopped producing frames."); failed = true; running_ = false;
                     }
                     nextFrame = app::outputFrameDeadlineAfterEncode(nextFrame, Clock::now(), interval);
                 }
-                session_.store({}); session->stop();
+                session_.store({});
+                // Some hardware encoders return an earlier submission on each
+                // call. Advance their pipeline with the last captured picture.
+                // Only write packets belonging to real pre-stop submissions.
+                const auto deadline = Clock::now() + std::chrono::milliseconds(250);
+                for (int i = 0; !memoryOnly && !failed && lastOutput < lastInput && i < 16 &&
+                     Clock::now() < deadline && session->wantsVideo(); ++i) {
+                    frame.timestamp += interval.count() / 100;
+                    video::EncodedPacket packet;
+                    if (!encoder.encodeView(frame, {image.constBits(), size_t(image.sizeInBytes())}, packet)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                        continue;
+                    }
+                    if (packet.sourceTimestamp > lastInput) break;
+                    if (packet.sourceTimestamp > lastOutput) deliver(packet);
+                }
+                session->stop();
                 running_ = false;
                 if (session->status().state == output::State::Error) setStatus(QString::fromStdString(session->status().message));
                 else if (!wroteVideo) setStatus("Recording stopped before any video was captured.");
@@ -150,7 +184,15 @@ void ProgramRecorder::stop() {
 }
 void ProgramRecorder::submit(const QImage &image, int64_t timestamp) {
     if (!running_) return;
-    { std::lock_guard lock(mutex_); if (!pending_.isNull()) ++dropped_; pending_ = image; timestamp_ = timestamp; }
+    {
+        std::lock_guard lock(mutex_);
+        if (!running_) return;
+        if (!pending_.isNull()) {
+            ++dropped_;
+            if (waitingForFirstFrame_) ++startupReplaced_;
+        }
+        pending_ = image; timestamp_ = timestamp;
+    }
     wake_.notify_one();
 }
 void ProgramRecorder::audio(const std::vector<float> &samples, int64_t timestamp, int track) {
