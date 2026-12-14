@@ -13,6 +13,8 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--report',required=True)
 parser.add_argument('--package',default='dist/desktop-studio-portable')
 parser.add_argument('--mediamtx',default=os.environ.get('MEDIAMTX_PATH'))
+parser.add_argument('--warm-whip-relay',action='store_true',
+                    help='Prime the private MediaMTX RTSP reader before recording WHIP. Default is a cold reader.')
 args=parser.parse_args()
 report=Path(args.report).resolve();report.mkdir(parents=True,exist_ok=True)
 package=Path(args.package).resolve();cli=package/'tools/mcp/studio-cli.mjs'
@@ -83,6 +85,28 @@ def visible_windows(pid):
         if proc.value==pid and ctypes.windll.user32.IsWindowVisible(hwnd):found.append(int(hwnd))
         return True
     ctypes.windll.user32.EnumWindows(visit,0);return found
+
+WHIP_RELAY_PRIME_MS=700
+
+def prime_whip_reader(port):
+    # Match Game Capture's opt-in receiver workaround. Give the on-demand
+    # RTSP path time to observe both tracks before PLAY requests RTP-Info.
+    # Only this private receiver changes. The publisher and timestamps do not.
+    url=f'rtsp://127.0.0.1:{port}/qa-whip'
+    with socket.create_connection(('127.0.0.1',port),timeout=5) as conn:
+        conn.sendall(f'DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n'.encode('ascii'))
+        with conn.makefile('rb') as response:
+            assert response.readline(4096).startswith(b'RTSP/1.0 200 '), 'WHIP path unavailable'
+            size=0
+            for _ in range(64):
+                line=response.readline(4096)
+                if line==b'\r\n':break
+                if line.lower().startswith(b'content-length:'):
+                    size=int(line.split(b':',1)[1])
+            assert 0<size<=1024*1024
+            sdp=response.read(size)
+            assert len(sdp)==size and b'm=audio ' in sdp and b'm=video ' in sdp
+    time.sleep(WHIP_RELAY_PRIME_MS/1000)
 try:
     target=cli_call('launch','--headless','--show',str(show));owned.append(psutil.Process(target['pid']))
     assert state()['headless'];command('workspace.set',mode='single')
@@ -172,11 +196,21 @@ paths:
             command('output.start');until(lambda:state()['output']['live'],protocol+' live')
             assert api('/diagnostics')['video']['configured_bitrate_kbps']==3000
             received=report/(protocol+'-received.mkv')
+            if protocol=='whip':
+                results['whipReceiverWarmupMs']=WHIP_RELAY_PRIME_MS if args.warm_whip_relay else 0
+                if args.warm_whip_relay:
+                    # The sender's live state can precede the relay advertising
+                    # its two tracks. A DESCRIBE in that interval gets a 404.
+                    until(lambda:"is publishing to path 'qa-whip'" in
+                          (report/'mediamtx.log').read_text(errors='replace'),'Relay tracks',15)
+                    prime_whip_reader(rtsp)
             for attempt in range(10):
-                rx=run([ffmpeg,'-v','error','-y','-rtsp_transport','tcp','-i',f'rtsp://127.0.0.1:{rtsp}/qa-{protocol}','-t','6','-map','0','-c','copy',received],timeout=35)
+                rx=run([ffmpeg,'-v','warning','-y','-rtsp_transport','tcp','-i',f'rtsp://127.0.0.1:{rtsp}/qa-{protocol}','-t','6','-map','0','-c','copy',received],timeout=35)
+                received.with_suffix('.log').write_bytes(rx.stderr)
                 if rx.returncode==0:break
                 time.sleep(.4)
             assert rx.returncode==0,rx.stderr
+            assert b'non-monotonic dts' not in rx.stderr.lower(),received
             command('output.stop');until(lambda:not state()['output']['live'] and not state()['output']['stopping'],protocol+' stopped')
             assert state()['recording']['active']
             command('record.stop');until(lambda:not state()['recording']['busy'],'recording finalized')

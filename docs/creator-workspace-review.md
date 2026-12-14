@@ -34,14 +34,70 @@ The checks below used Windows portable builds with separate local profiles, gene
 
 ### Checking actual frame timing
 
+The corrected portable build saved a standalone replay clip, a replay clip during recording and a full local recording on each of the five encoder settings below. All 15 files decoded with the source tone and a maximum frame interval of 34 ms at 1280 × 720 and 30 fps.
+
+| Setting | Encoder reported for the local file |
+| --- | --- |
+| NVENC | FFmpeg h264_nvenc |
+| Quick Sync | FFmpeg h264_qsv |
+| AMF | FFmpeg h264_amf |
+| Auto | H264 Encoder MFT |
+| Software | H264 Encoder MFT |
+
 Successful decode alone missed a recording defect. Two Quick Sync recordings had a 900–966 ms startup gap. The replay using that recording had the same gap. The file writer's late request for another keyframe could restart an external encoder. The recorder now requests an opening keyframe once, before submitting frames. The largest interval was 34 ms at 30 fps in the corrected Program recording, the shared replay clip and a standalone clip. The packaged replay workflow now checks every decoded video timestamp and checks refusal to overwrite an existing clip.
 
 In a concurrent dual RTMP run, Health showed one stream drop and no encode failures after the secondary reconnected. At that point the local recorder reported 21 dropped and four repeated frames. Its dropped counter includes incoming pictures replaced in the one-frame queue during initialization or slow encoding. All four direct receiver recordings and the local MKV had increasing timestamps with a maximum 34 ms interval. Steady timestamps can include repeated pictures.
 
 An earlier RTMP-to-RTSP relay capture showed a backward timestamp near startup. A follow-up comparison used 21 pairs of direct RTMP and relayed RTSP readers on Quick Sync and 21 pairs on NVENC. None of those 84 captures logged the warning. This leaves the original failure intermittent. [MediaMTX timestamp handling](https://mediamtx.org/docs/references/configuration-file) and [FFmpeg RTP timestamp calculation](https://ffmpeg.org/doxygen/7.1/rtpdec_8c_source.html) illustrate why the two reader paths deserve separate checks. Use `STUDIO_PAIR_RELAY=1` with the dual RTMP workflow to exercise the relay. Direct RTMP remains the default. No timestamp warnings are suppressed.
 
+### WHIP and the private RTSP receiver
+
+The direct aiortc WHIP receiver got 660 H.264 pictures with increments of 3,000 ticks at 90 kHz and 2,216 audio frames with 10 ms intervals. The bitstream and independent local recording both decoded. A separate WHIP → MediaMTX 1.21.2 → RTSP → FFmpeg run captured 37 duplicate video timestamps. The local MKV from that same run had none.
+
+Following [Game Capture's receiver workaround](encoding-defaults-validation-2026-10-14.md#mediamtx-to-ffmpeg-startup-verified-receiver-workaround), the private receiver can request the stream description and let the relay observe both tracks before starting the recorder. These measurements used the same 720p30 source with fresh local receiver instances. The initial picture time depends on the next keyframe.
+
+| Receiver startup | Files with duplicate or backward timestamps | First picture in the file |
+| --- | --- | --- |
+| Cold | 4 of 4 | 974–1,195 ms |
+| Primed for 500 ms | 0 of 6 | 291–419 ms |
+| Primed for 700 ms | 0 of 8 | 117–243 ms |
+
+The 700 ms group passed full audio and video decode with a maximum video interval of 34 ms. The extra wait happens **before capture**. A shorter leading audio segment in the saved file does not establish lower end-to-end latency. No timestamps were regenerated or filtered. These measurements apply only to the loopback setup.
+
+The default `mixer-automation-e2e.py --mediamtx PATH` workflow still covers cold starts. Add `--warm-whip-relay` to use the 700 ms workaround on the private WHIP receiver. Both paths retain the FFmpeg log and reject non-monotonic timestamps. This option leaves the shipped publisher unchanged. Keep the cold-start incompatibility open.
+
+## Two-hour run, December 14, 2026
+
+The Windows portable build recorded a 1280 × 720, 30 fps show to MKV while sending the same 3,500 kbps H.264 stream to two separate loopback RTMP servers. NVENC handled the stream. Quick Sync handled the local recording and supplied replay video. Two Edge WebRTC guests sent moving synthetic cameras and separate tones. Practice chat supplied approved comments. This exercised the actual guest and publishing paths without sending a show to a public account.
+
+| Observation | Result |
+| --- | --- |
+| Measured simultaneous output time | 7,204.47 seconds |
+| Primary destination | 216,230 video packets and zero reconnects |
+| Secondary destination | Four forced outages, four reconnects, live at shutdown |
+| Full Program recording | 1,553,298,406 bytes and 216,241 decoded pictures |
+| Replay | 12 saved clips and 10,489 decoded pictures, including a short first clip during warm-up |
+| Frame timing across all 13 files | No decode errors or duplicate or backward timestamps. Largest video interval 34 ms. Largest audio interval 21.33 ms. |
+| Guest motion | Both markers were detected in 36,040 of 36,041 samples at five samples per second. Longest observed interval between movements was 0.6 seconds. |
+| Sound | The 440 Hz, 731 Hz and 1,180 Hz signals were present in all 3,604 complete two-second windows. |
+| Receiver readback | Both servers supplied decodable video and sound at the start and near minute 110. |
+
+Recording began before and ended after the timed live interval. Its video timestamp span was 7,208.0 seconds. The final audio sample ended about 161 ms after the last video timestamp. This measured timing and signal continuity. It did not measure human lip sync. At minute 110, the recorder had counted 50 incoming pictures dropped or replaced and 18 repeats. These counters include encoder startup. Guest frame counts grew more slowly in the last part of the run. The recording retained regular presentation timestamps throughout.
+
+The full automation workflow with the 700 ms private receiver option also passed, including simultaneous WHIP and local recording, browser recovery, MCP, keyboard controls and restart. The unprimed WHIP relay check continued to fail and is reported separately above.
+
 ## Release boundaries
 
 The local certificate signs a development build. Windows rejects its chain. The distribution check refused to package it with `-RequireTrustedSignature`. Use a trusted publisher identity before release and check the signed installer on a clean Windows machine. See [Microsoft signing options](https://learn.microsoft.com/en-ca/windows/apps/package-and-deploy/code-signing-options).
 
 The [streamer roadmap](streamer-studio-plan.md) describes the remaining field work. Prioritize real hosts finishing a show, recovering from interruptions and opening usable files. The 80% audience target still needs user research.
+
+## Reproduce the timing check
+
+Run the [endurance workflow](../native-qt/e2e/mixer-live-endurance-e2e.py) with a fresh report directory. Once it has stopped both outputs and finalized the MKV, run the timeline tool with the same package and report. It uses the bundled FFmpeg to decode all Program audio and video and every saved replay. It counts repeated pictures separately from gaps in the presentation timestamps. Each MKV gets a local `.decode.json` report.
+
+```powershell
+python native-qt/e2e/mixer-verify-timeline.py --package $package --report $report
+```
+
+For a single recording, add `--file full.mkv` with its file name in the report. The tool identified the original 966 ms gap even though that file decoded without errors.
