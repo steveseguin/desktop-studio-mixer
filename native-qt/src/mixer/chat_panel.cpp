@@ -32,6 +32,7 @@
 #include <QResizeEvent>
 #include <QTextLayout>
 #include <QUuid>
+#include <algorithm>
 
 namespace versus::mixer {
 using ui::studioText;
@@ -54,6 +55,7 @@ static int wrappedText(const QString &text,const QFont &font,int width,QPainter 
 class ChatFilter : public QSortFilterProxyModel {
 public:
     QString query, mode="all";
+    int scale=100;
     QSet<QString> hidden;
     using QSortFilterProxyModel::QSortFilterProxyModel;
     void refresh() { invalidateFilter(); }
@@ -62,6 +64,7 @@ protected:
         const auto m=sourceModel()->index(row,0,parent).data(Qt::UserRole).toJsonObject();
         return !hidden.contains(m["channel"].toString()) && (mode!="saved"||m["saved"].toBool()) &&
             (mode!="thanks"||chatIsSupportEvent(m)) &&
+            (mode!="mods"||m["mod"].toBool()) &&
             (query.isEmpty()||(m["chatname"].toString()+" "+m["chatmessage"].toString()+" "+chatSupportLabel(m)).contains(query,Qt::CaseInsensitive));
     }
 };
@@ -85,7 +88,8 @@ public:
         const auto amount=chatSupportLabel(m);const int platformWidth=QFontMetrics(small).horizontalAdvance(type)+8;
         const int amountWidth=amount.isEmpty()?0:std::min(75,QFontMetrics(small).horizontalAdvance(amount)+10);
         const int nameWidth=std::max(24,r.width()-platformWidth-amountWidth-6);
-        p->setPen(fg);p->drawText(QRect(r.left(),r.top(),nameWidth,line),Qt::AlignVCenter,p->fontMetrics().elidedText(m["chatname"].toString(),Qt::ElideRight,nameWidth));
+        const QString name=(m["mod"].toBool()?studioText("MOD · "):QString())+m["chatname"].toString();
+        p->setPen(fg);p->drawText(QRect(r.left(),r.top(),nameWidth,line),Qt::AlignVCenter,p->fontMetrics().elidedText(name,Qt::ElideRight,nameWidth));
         p->setFont(small);p->setPen(bg.lightness()<128?accent:accent.darker(270));p->drawText(QRect(r.left()+nameWidth+4,r.top(),platformWidth,line),Qt::AlignVCenter,type);
         if(amountWidth){QRect chip(r.right()-amountWidth,r.top(),amountWidth,line);p->setPen(Qt::NoPen);p->setBrush(QColor("#ffb454"));p->drawRoundedRect(chip,3,3);p->setPen(QColor("#10202e"));p->drawText(chip.adjusted(4,0,-4,0),Qt::AlignCenter,p->fontMetrics().elidedText(amount,Qt::ElideRight,chip.width()-8));}
         p->setFont(o.font);p->setPen(fg);r.setTop(r.top()+line+1);
@@ -154,13 +158,51 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
     });
     auto filters=new QHBoxLayout;feedControls->addLayout(filters);
     filter_=new ChatFilter(this);filter_->setSourceModel(&engine.model);
-    for(const auto &mode:QStringList{"All","Saved","Thanks"}) {
+    filters->setSpacing(4);
+    for(const auto &mode:QStringList{"All","Saved","Thanks","Mods"}) {
         auto b=new QPushButton(studioText(mode.toUtf8().constData()),this);b->setCheckable(true);b->setChecked(mode=="All");filters->addWidget(b);
-        connect(b,&QPushButton::clicked,this,[this,b,mode,filters]{filter_->mode=mode.toLower();filter_->refresh();for(int i=0;i<filters->count();++i)if(auto other=qobject_cast<QPushButton*>(filters->itemAt(i)->widget()))other->setChecked(other==b);});
+        b->setObjectName("chatFilter"+mode);
+        b->setStyleSheet("padding:5px 4px");
+        if(mode=="Mods") b->setToolTip(studioText("Only comments marked as moderator messages by the chat source."));
+        connect(b,&QPushButton::clicked,this,[this,b,mode,filters]{
+            if(filter_->mode!=mode.toLower())jump();
+            filter_->mode=mode.toLower();filter_->refresh();
+            for(int i=0;i<filters->count();++i)if(auto other=qobject_cast<QPushButton*>(filters->itemAt(i)->widget()))other->setChecked(other==b);
+            refresh();
+        });
     }
-    search_=new QLineEdit(this);search_->setPlaceholderText(studioText("Search"));search_->setAccessibleName(studioText("Search comments"));search_->setClearButtonEnabled(true);feedControls->addWidget(search_);
+    auto searchRow=new QHBoxLayout;feedControls->addLayout(searchRow);
+    search_=new QLineEdit(this);search_->setPlaceholderText(studioText("Search"));search_->setAccessibleName(studioText("Search comments"));search_->setClearButtonEnabled(true);searchRow->addWidget(search_,1);
     connect(search_,&QLineEdit::textChanged,this,[this](QString text){filter_->query=text;filter_->refresh();});
     list_=new QListView(this);list_->setObjectName("chatMessages");list_->setAccessibleName(studioText("Comments"));list_->setModel(filter_);
+    for(int delta:{-15,15}){
+        auto button=new QToolButton(this);
+        button->setObjectName(delta<0?"chatSmaller":"chatLarger");
+        button->setText(delta<0?"A−":"A+");
+        button->setAccessibleName(studioText(delta<0?"Smaller chat text":"Larger chat text"));
+        button->setToolTip(studioText("Change text size for the operator only."));
+        searchRow->addWidget(button);
+        connect(button,&QToolButton::clicked,this,[this,delta,base=list_->font()]{
+            filter_->scale=std::clamp(filter_->scale+delta,85,160);
+            auto font=base;
+            if(font.pointSizeF()>0) font.setPointSizeF(base.pointSizeF()*filter_->scale/100.);
+            else font.setPixelSize(std::max(1,base.pixelSize()*filter_->scale/100));
+            list_->setFont(font);list_->doItemsLayout();
+            if(!engine.model.paused())list_->scrollToBottom();
+        });
+    }
+    nextSaved_=new QPushButton(studioText("Preview next saved comment"),this);
+    nextSaved_->setObjectName("chatNextSaved");feedControls->addWidget(nextSaved_);
+    connect(nextSaved_,&QPushButton::clicked,this,[this]{
+        const int count=filter_->rowCount();
+        if(!count || filter_->mode!="saved")return;
+        const auto last=selected_.isEmpty()?onAir_["id"].toString():selected_;
+        int row=0;
+        for(int i=0;i<count;++i)if(filter_->index(i,0).data(Qt::UserRole).toJsonObject()["id"]==last){row=(i+1)%count;break;}
+        const auto index=filter_->index(row,0);
+        select(index.data(Qt::UserRole).toJsonObject()["id"].toString());
+        list_->scrollTo(index);
+    });
     avatars_=new ChatAvatarCache(list_);avatars_->updated=[this]{list_->viewport()->update();};list_->setItemDelegate(new ChatDelegate(avatars_,list_));
     list_->setUniformItemSizes(true);list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list_->setSelectionMode(QAbstractItemView::SingleSelection);
     list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list_->setMinimumHeight(56);list_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
@@ -192,7 +234,7 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
     auto actions=new QHBoxLayout;tray->addLayout(actions);
     show_=new QPushButton(studioText("Show on screen"),tray_);show_->setObjectName("showComment");show_->setMinimumHeight(44);actions->addWidget(show_,1);
     show_->setIcon(studioIcon(StudioIcon::Play,QColor("#173a50")));
-    save_=new QPushButton(studioText("Save"),tray_);save_->setMinimumHeight(44);actions->addWidget(save_);
+    save_=new QPushButton(studioText("Save"),tray_);save_->setObjectName("saveComment");save_->setMinimumHeight(44);actions->addWidget(save_);
     connect(show_,&QPushButton::clicked,this,[this]{auto r=showComment();if(r.contains("error"))hint_->setText(studioText(r["error"].toString().toUtf8().constData()));});
     connect(save_,&QPushButton::clicked,this,[this]{engine.model.toggleSaved(selected_);refresh();});
     practiceBanner_=plainLabel(this);practiceBanner_->setText(studioText("Practice mode. These comments are pretend."));root->addWidget(practiceBanner_);
@@ -228,7 +270,7 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
         const int elapsed=int(clock_.restart());if(!onAir_.isEmpty()&&!pinned_&&!privateBreak_){remainingMs_-=elapsed;if(remainingMs_<=0)hideComment();}
         if(engine.settings.practice&&engine.health["ready"].toBool()&&practiceClock_.elapsed()>2500){
             practiceClock_.restart();const QStringList names{"Test Viewer","Sample Fan","New Friend"},texts{"Wow, this is cool","Thanks for the great show!","Where are you streaming from?"};const int i=practiceIndex_++%3;
-            engine.send({{"op","inject"},{"message",QJsonObject{{"chatname",names[i]},{"chatmessage",texts[i]},{"type",i==0?"twitch":"youtube"},{"hasDonation",i==1?"$5.00":""}}}});
+            engine.send({{"op","inject"},{"message",QJsonObject{{"chatname",names[i]},{"chatmessage",texts[i]},{"mod",i==0},{"type",i==0?"twitch":"youtube"},{"hasDonation",i==1?"$5.00":""}}}});
         }
         refresh();
     });timer_.start(100);refresh();
@@ -272,6 +314,7 @@ QJsonObject ChatPanel::state() const {
     QJsonArray channels;for(const auto &v:engine.settings.channels){auto c=v.toObject();const auto name=engine.health["names"].toObject()[c["id"].toString()].toString();if(!name.isEmpty())c["name"]=name;c["status"]=engine.health["channels"].toObject()[c["id"].toString()].toString("Connecting to chat");channels.append(c);}
     return {{"available",engine.packAvailable},{"ready",engine.health["ready"].toBool()},{"problem",engine.settingsError.isEmpty()?engine.health["error"]:QJsonValue(engine.settingsError)},
         {"channels",channels},{"account",engine.health["account"]},{"avatars",avatars_->status()},{"page_resources",engine.health["pageResources"]},{"practice",engine.settings.practice},{"count",engine.model.rowCount()},{"pending_comments",engine.model.pendingCount()},
+        {"filter",filter_->mode},{"visible_comments",filter_->rowCount()},{"text_scale",filter_->scale},
         {"selected",selected_},{"pending_show",waitingToken_},{"on_screen",composed_&&!privateBreak_&&layer.enabled&&!onAir_.isEmpty()},
         {"hidden_by_private_break",privateBreak_&&!onAir_.isEmpty()},{"on_air",onAir_},{"remaining_ms",remainingMs_},{"kept",pinned_},{"layer",layer.json()},
         {"oversized_messages",engine.health["oversizedMessages"].toInteger()},{"browser_pid",engine.health["browserPid"]},{"page_count",engine.health["pageCount"]},{"diagnostic",engine.health["diagnostic"]},{"resources",engine.health["resources"]},{"timing",QJsonObject{{"startup",engine.health["startup_timing"]},{"worker",engine.health["timing"]},{"frame_received_ms",frameReceivedMs_},{"composed_ms",composedMs_}}}};
@@ -322,7 +365,9 @@ void ChatPanel::refresh() {
     feedControls_->setVisible(!firstRun);list_->setVisible(!firstRun);practice_->setVisible(engine.settings.channels.isEmpty());practiceAction_->setVisible(!firstRun);
     chipsScroll_->setVisible(!engine.settings.channels.isEmpty());
     empty_->setVisible(!firstRun&&filter_->rowCount()==0);
+    nextSaved_->setVisible(filter_->mode=="saved"&&filter_->rowCount()>0);
     empty_->setText(!filter_->query.isEmpty()?studioText("No matching comments. Clear Search to see comments again."):filter_->mode=="saved"?studioText("No saved comments yet. Select a comment, then choose Save."):filter_->mode=="thanks"?studioText("Gifts, donations and membership messages will appear here."):studioText("Waiting for comments."));
+    if(filter_->mode=="mods"&&filter_->query.isEmpty())empty_->setText(studioText("Waiting for comments marked as moderator messages by the chat source."));
     practiceAction_->setText(studioText(engine.settings.practice?"Stop practising":"Try it with pretend chat"));
     addMore_->setVisible(!engine.settings.channels.isEmpty()||engine.settings.practice);
     practiceBanner_->setVisible(engine.settings.practice);

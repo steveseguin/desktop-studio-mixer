@@ -169,6 +169,7 @@ set(VERSUS_SOURCES
     src/mixer/guest_return.cpp
     src/mixer/local_outputs.cpp
     src/mixer/layout_import.cpp
+    src/mixer/encoder_check.cpp
     src/mixer/gpu_compositor.cpp
     src/mixer/program_recorder.cpp
     src/mixer/media_source.cpp
@@ -425,49 +426,8 @@ if(VERSUS_BUILD_TESTS)
     versus_set_qt_test_environment(opaque_composition_gate)
 
     # Library target for testable code (without main.cpp)
-    set(VERSUS_LIB_SOURCES
-        src/mixer/chat_data.cpp
-        src/mixer/chat_engine.cpp
-        src/mixer/chat_engine.h
-        src/mixer/chat_worker.cpp
-        src/mixer/chat_panel.cpp
-        src/mixer/chat_panel.h
-        src/mixer/chat_avatars.cpp
-        src/mixer/chat_avatars.h
-        src/mixer/process_worker.cpp
-        src/mixer/isolated_source.cpp
-        src/mixer/encoder_worker.cpp
-        src/mixer/guest_return.cpp
-        src/mixer/local_outputs.cpp
-        src/mixer/gpu_compositor.cpp
-        src/mixer/program_recorder.cpp
-        src/mixer/media_source.cpp
-        src/mixer/mixer_widget.cpp
-        src/mixer/browser_source.cpp
-        src/mixer/audio_monitor.cpp
-        src/app/alpha_frame_pairer.cpp
-        src/app/peer_operation_executor.cpp
-        src/app/versus_app.cpp
-        src/app/dual_stream_policy.cpp
-        src/control/local_control_server.cpp
-        src/diagnostics/crash_reporter.cpp
-        src/ui/main_window.cpp
-        src/ui/update_checker.cpp
-        src/ui/window_list_widget.cpp
-        src/ui/stats_panel.cpp
-        src/signaling/vdo_signaling.cpp
-        src/webrtc/webrtc_client.cpp
-        src/output/output_config.cpp
-        src/output/output_session.cpp
-        src/webrtc/ice_config.cpp
-        src/video/camera_capture.cpp
-        src/video/spout_capture.cpp
-        src/video/window_capture.cpp
-        src/video/video_encoder.cpp
-        src/audio/audio_format_converter.cpp
-        src/audio/opus_encoder.cpp
-        src/audio/window_audio_capture_core.cpp
-    )
+    set(VERSUS_LIB_SOURCES ${VERSUS_SOURCES})
+    list(REMOVE_ITEM VERSUS_LIB_SOURCES src/main.cpp)
 
     add_library(versus-lib STATIC ${VERSUS_LIB_SOURCES} ${VERSUS_HEADERS} ${VERSUS_RESOURCES})
     add_dependencies(versus-lib video-mixer)

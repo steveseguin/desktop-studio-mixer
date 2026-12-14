@@ -3579,10 +3579,15 @@ class VideoEncoder::Impl {
 
         if (externalForceKeyframeRequested_) {
             externalForceKeyframeRequested_ = false;
-            recoverExternalFfmpegNvenc();
-            if (!usingExternalFfmpeg_) {
-                lastEncodeFailureKind_.store(EncodeFailureKind::ProcessExited, std::memory_order_relaxed);
-                return false;
+            // A fresh process starts with a keyframe. A primed H.264 process
+            // also guarantees an IDR at the first live input. Restarting either
+            // here discards startup preparation and delays the first picture.
+            if (externalFramesSubmitted_ != 0 && !handoverFirstLivePacket_) {
+                recoverExternalFfmpegNvenc();
+                if (!usingExternalFfmpeg_) {
+                    lastEncodeFailureKind_.store(EncodeFailureKind::ProcessExited, std::memory_order_relaxed);
+                    return false;
+                }
             }
         }
 

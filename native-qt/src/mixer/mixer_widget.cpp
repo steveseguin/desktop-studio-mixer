@@ -19,6 +19,8 @@
 #include <QDateTime>
 #include <QKeySequenceEdit>
 #include <QProcess>
+#include <QProgressBar>
+#include <QStorageInfo>
 #include <QMenu>
 #include <optional>
 #include <QToolButton>
@@ -304,6 +306,10 @@ struct MixerWidget::Impl {
     int Width = 1280, Height = 720, canvasFps = 30;
     std::chrono::steady_clock::time_point nextRender{};
     ProgramRecorder recorder;
+    QElapsedTimer recordClock, liveClock;
+    QStringList lastAudioNames;
+    QString lastOutputError;
+    QPushButton *destinations = nullptr;
     struct RecordingPlan {
         QStringList audioIds;
         struct AudioRoute { QString source; int channel = -1; };
@@ -590,9 +596,149 @@ struct MixerWidget::Impl {
             auto added=paths;for (const auto &old:previousRecovery) added.removeAll(old);
             recordingRecovery.finished(added);return recorder.status();
         }
+        recordClock.restart();
+        lastAudioNames=names;
         currentRecordingPaths=paths;updateRecoveryUi();
         for (const auto &iso : plan->isos) iso.recorder->start(isoPath(iso.id),iso.size.width(),iso.size.height(),canvasFps);
         return {};
+    }
+    static QString elapsedLabel(const QElapsedTimer &timer) {
+        const qint64 secs=timer.isValid()?timer.elapsed()/1000:0;
+        return QString("%1:%2:%3").arg(secs/3600,2,10,QChar('0')).arg((secs/60)%60,2,10,QChar('0')).arg(secs%60,2,10,QChar('0'));
+    }
+    static QLabel *note(QVBoxLayout *box,const QString &text) {
+        auto *label=new QLabel(text);
+        label->setTextFormat(Qt::PlainText);label->setWordWrap(true);box->addWidget(label);
+        return label;
+    }
+    void showRecordingSummary() {
+        if (recordingBusy()) { message(studioText("Wait for the recording to finish.")); return; }
+        finishRecordingRecovery();
+        QDialog dialog(q);
+        dialog.setWindowTitle(studioText("Last recording"));
+        auto *box=new QVBoxLayout(&dialog);
+        const auto path=recordingRecovery.lastPath();
+        const bool current=!path.isEmpty() && QFileInfo(path)==QFileInfo(recorder.path());
+        auto *files=new QComboBox(&dialog);
+        files->setAccessibleName(studioText("Recording file")); files->setObjectName("recordingFilesList");
+        files->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        if (!path.isEmpty()) files->addItem(studioText("Program")+" · "+QFileInfo(path).fileName(),path);
+        if (current) {
+            for (const auto &iso : recordingPlan.load()->isos) {
+                const auto item=source(iso.id);
+                files->addItem((item?item->name:studioText("Separate video"))+" · "+QFileInfo(iso.recorder->path()).fileName(),iso.recorder->path());
+            }
+        }
+        for(const auto &file:recordingRecovery.pending())
+            if(files->findData(file)<0) files->addItem(studioText("Recovery")+" · "+QFileInfo(file).fileName(),file);
+        box->addWidget(files);
+        auto *description=note(box,{});
+        description->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+        auto *preview=new QLabel(&dialog);preview->setAlignment(Qt::AlignCenter);
+        preview->setObjectName("recordingPreview");preview->setFixedSize(448,252);
+        preview->setStyleSheet("background:#090f16; color:#bfd5e7;");box->addWidget(preview,0,Qt::AlignCenter);
+        auto *row=new QHBoxLayout; box->addLayout(row);
+        auto *play=button("Preview video","previewRecording",row,&dialog);
+        auto *player=button("Open in player","playRecording",row,&dialog);
+        auto *folder=button("Folder","recordingFolder",row,&dialog);
+        auto *mp4=button("Export MP4","summaryExport",row,&dialog);
+        auto *feedback=note(box,{});
+        QProcess playback;
+        playback.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args){args->flags|=CREATE_NO_WINDOW;});
+        QByteArray frames;
+        QObject::connect(&playback,&QProcess::readyReadStandardOutput,&dialog,[&]{
+            frames+=playback.readAllStandardOutput();
+            constexpr int bytes=448*252*3;
+            if (frames.size()<bytes) return;
+            const int used=int(frames.size()/bytes)*bytes;
+            preview->setPixmap(QPixmap::fromImage(QImage(reinterpret_cast<const uchar*>(frames.constData()+used-bytes),448,252,QImage::Format_RGB888).copy()));
+            frames.remove(0,used);
+        });
+        const auto update=[&] {
+            const auto file=files->currentData().toString();
+            const QFileInfo info(file);
+            const bool available=info.isFile() && info.suffix().compare("mkv",Qt::CaseInsensitive)==0;
+            QString text=files->count()?QDir::toNativeSeparators(file):studioText("No recording yet. Start a rehearsal from Setup.");
+            if (available) {
+                text+="\n"+QString::number(info.size()/1048576.0,'f',1)+" MB";
+                if (recordingRecovery.pending().contains(file)) text+=studioText(" · Unfinished. Export a recovery copy.");
+                else if (file==path && current) {
+                    text+=studioText(" · %1 dropped · %2 repeated").arg(recorder.dropped()).arg(recorder.repeated());
+                    text+="\n"+studioText("Audio tracks · Program");
+                    if(!lastAudioNames.isEmpty()) text+=" · "+lastAudioNames.join(" · ");
+                }
+            } else if(files->count()) text+="\n"+studioText("Recording unavailable");
+            description->setText(text);
+            preview->setText(studioText("Private, silent preview"));
+            play->setEnabled(available);player->setEnabled(available);folder->setEnabled(available);
+            mp4->setEnabled(available && !exportProcess);
+        };
+        QObject::connect(files,&QComboBox::currentIndexChanged,&dialog,update);
+        QObject::connect(play,&QPushButton::clicked,&dialog,[&] {
+            if (playback.state()!=QProcess::NotRunning) {playback.kill();return;}
+            frames.clear(); files->setEnabled(false);play->setText(studioText("Stop preview"));
+            const auto file=files->currentData().toString();
+            playback.start(QString::fromStdString(video::VideoEncoder::resolveFfmpegPath()),
+                {"-nostdin","-v","error","-re","-i",file,"-an","-vf","fps=12,scale=448:252:force_original_aspect_ratio=decrease,pad=448:252:(ow-iw)/2:(oh-ih)/2","-pix_fmt","rgb24","-f","rawvideo","pipe:1"});
+        });
+        const auto stopped=[&]{files->setEnabled(true);play->setText(studioText("Preview video"));};
+        QObject::connect(&playback,&QProcess::finished,&dialog,[&](int code,QProcess::ExitStatus status) {
+            stopped();
+            if(status==QProcess::NormalExit && code) feedback->setText(studioText("Preview failed. Try the MP4 recovery option."));
+        });
+        QObject::connect(&playback,&QProcess::errorOccurred,&dialog,[&](QProcess::ProcessError error){
+            if(error==QProcess::FailedToStart){stopped();feedback->setText(studioText("Could not start the preview."));}
+        });
+        QObject::connect(player,&QPushButton::clicked,&dialog,[&]{QDesktopServices::openUrl(QUrl::fromLocalFile(files->currentData().toString()));});
+        QObject::connect(folder,&QPushButton::clicked,&dialog,[&]{QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(files->currentData().toString()).absolutePath()));});
+        QObject::connect(mp4,&QPushButton::clicked,&dialog,[&]{
+            const auto file=files->currentData().toString();
+            const QFileInfo info(file);
+            const auto out=info.absolutePath()+"/"+info.completeBaseName()+".mp4";
+            if(QFileInfo::exists(out)) exportRecordingDialog(file);
+            else {const auto error=exportRecording(file,out); if(!error.isEmpty()){feedback->setText(error);return;}}
+            if(exportProcess){dialog.accept();message(exportStatus);}
+        });
+        auto *close=new QDialogButtonBox(QDialogButtonBox::Close);box->addWidget(close);
+        QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        update();dialog.resize(550,460);dialog.exec();
+        if(playback.state()!=QProcess::NotRunning){playback.kill();playback.waitForFinished(2000);}
+    }
+    void compareEncoders() {
+        if (core->isLive() || q->property("outputBusy").toBool() || recordingBusy()) {
+            message(studioText("Stop streaming and recording before comparing encoders."));return;
+        }
+        emit q->encoderCheckRequested();
+    }
+    void showDestinations() {
+        QDialog dialog(q);dialog.setWindowTitle(studioText("Destinations"));
+        auto *box=new QVBoxLayout(&dialog);
+        note(box,studioText("Both outputs share one H.264 picture and the same audio mix. Stop output ends both feeds."));
+        std::array<QLabel*,2> info;
+        std::array<QPushButton*,2> toggle;
+        for (int n=0;n<2;++n) {
+            info[n]=note(box,{});
+            toggle[n]=button("Stop destination",QString("toggleDestination%1").arg(n+1),box,&dialog);
+            QObject::connect(toggle[n],&QPushButton::clicked,&dialog,[&,n]{
+                const auto d=core->getOutputStatus().destinations;
+                if (d.size()==2) core->setDestinationEnabled(n,!d[n].enabled);
+            });
+        }
+        auto *close=new QDialogButtonBox(QDialogButtonBox::Close);box->addWidget(close);
+        QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        QTimer timer;
+        const auto update=[&] {
+            const auto d=core->getOutputStatus().destinations;
+            if (d.size()!=2) {dialog.reject();return;}
+            for(int n=0;n<2;++n) {
+                info[n]->setText(QString("%1. %2\n%3 · %4 reconnects · %5 video packets").arg(n+1).arg(QString::fromStdString(d[n].label),
+                    QString::fromStdString(d[n].message)).arg(d[n].reconnects).arg(d[n].videoPackets));
+                toggle[n]->setText(studioText(d[n].enabled?"Stop destination %1":"Restart destination %1").arg(n+1));
+                toggle[n]->setEnabled(d[n].enabled ? d[1-n].enabled : d[n].state==output::State::Stopped);
+            }
+        };
+        QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(300);update();
+        dialog.resize(470,260); dialog.exec();
     }
     void recordingOptions() {
         if (recordingBusy()) { message("Stop recording before changing its tracks."); return; }
@@ -775,6 +921,13 @@ struct MixerWidget::Impl {
         chatPanel->changed = [this]{changed();};
         chatPanel->outputActive = [this]{return core->isLive()||recordingBusy()||(spoutOutput&&spoutOutput->isChecked())||(virtualCamera&&virtualCamera->isChecked());};
         auto *toolbar = new QHBoxLayout;
+        auto *setup = button("Setup", "studioSetup", toolbar, q);
+        buttonIcon(setup,StudioIcon::Settings,"#87dbcc");
+        setup->setToolTip(studioText("Choose a template, check devices and record a ten-second rehearsal."));
+        QObject::connect(setup,&QPushButton::clicked,q,[this]{showSetup();});
+        destinations = button("Destinations", "studioDestinations", toolbar, q);
+        destinations->hide();
+        QObject::connect(destinations,&QPushButton::clicked,q,[this]{showDestinations();});
         auto *invite = button("Invite guest", "inviteGuest", toolbar, q);
         auto *wireless = button("Wireless camera", "inviteCamera", toolbar, q);
         auto *chat = button("Chat", "socialChat", toolbar, q);chat->setCheckable(true);chat->setChecked(true);
@@ -819,6 +972,7 @@ struct MixerWidget::Impl {
         auto *recordingFiles = button("Recordings", "recordingFiles", outputBar, q);
         auto *recordingMenu = new QMenu(recordingFiles); recordingFiles->setMenu(recordingMenu);
         recordingMenu->addAction(studioText("Recording tracks..."),q,[this] { recordingOptions(); });
+        recordingMenu->addAction(studioText("Last recording..."),q,[this]{showRecordingSummary();});
         QObject::connect(recordingMenu->addAction(studioText("Open recording folder")), &QAction::triggered, q, [this] {
             const auto path=recorder.path().isEmpty()?recordingRecovery.lastPath():recorder.path();
             QDesktopServices::openUrl(QUrl::fromLocalFile(path.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : QFileInfo(path).absolutePath()));
@@ -851,19 +1005,20 @@ struct MixerWidget::Impl {
         auto *localOptions=new QDialog(q);localOptions->setWindowTitle(studioText("Local outputs"));auto *localLayout=new QVBoxLayout(localOptions);localLayout->setContentsMargins(16,16,16,16);
         while(auto *entry=localBar->takeAt(0)){if(auto *widget=entry->widget())localLayout->addWidget(widget);delete entry;}delete localBar;
         auto *localClose=new QDialogButtonBox(QDialogButtonBox::Close,localOptions);localLayout->addWidget(localClose);QObject::connect(localClose,&QDialogButtonBox::rejected,localOptions,&QDialog::reject);
+        toolsMenu->addAction(studioText("Compare encoders..."),q,[this]{compareEncoders();});
         toolsMenu->addAction(studioText("Local outputs..."),localOptions,[localOptions]{localOptions->exec();});
         recordingMenu->setTitle(studioText("Recordings"));toolsMenu->addMenu(recordingMenu);recordingFiles->hide();
         toolsMenu->addAction(studioText("Hotkeys..."),hotkeys,&QPushButton::click);hotkeys->hide();
         buttonIcon(invite,StudioIcon::Guest,"#c9b0ff");buttonIcon(wireless,StudioIcon::Camera,"#87dbcc");buttonIcon(chat,StudioIcon::Chat,"#8bc7f1");buttonIcon(talk,StudioIcon::Mic,"#edc378");buttonIcon(output,StudioIcon::Settings);
         buttonIcon(startOutput,StudioIcon::Live,"#bcefff");buttonIcon(recordOutput,StudioIcon::Record,"#ff8a9c");buttonIcon(breakButton,StudioIcon::Pause,"#edc378");buttonIcon(microphonesButton,StudioIcon::Mic,"#edc378");buttonIcon(videoSettings,StudioIcon::Video,"#87dbcc");buttonIcon(toolsButton,StudioIcon::Tools);
-        for(auto *control:{invite,wireless,chat,talk,output,startOutput,recordOutput,breakButton,microphonesButton,videoSettings,toolsButton})control->setFixedHeight(36);
+        for(auto *control:{setup,destinations,invite,wireless,chat,talk,output,startOutput,recordOutput,breakButton,microphonesButton,videoSettings,toolsButton})control->setFixedHeight(36);
         // Reserve Stop recording's width so starting a recording does not move
         // the neighboring privacy controls under the operator's pointer.
         const auto recordLabel=recordOutput->text();recordOutput->setText(studioText("Stop recording"));recordOutput->ensurePolished();
         recordOutput->setMinimumWidth(recordOutput->sizeHint().width());recordOutput->setText(recordLabel);
         auto *actions=new StudioActionLayout;commandLayout->addLayout(actions);
         QPushButton *previousAction=nullptr;
-        for(auto *control:{startOutput,recordOutput,breakButton,microphonesButton,invite,wireless,chat,talk,output,videoSettings,toolsButton}) {
+        for(auto *control:{startOutput,recordOutput,breakButton,microphonesButton,setup,destinations,invite,wireless,chat,talk,output,videoSettings,toolsButton}) {
             toolbar->removeWidget(control);outputBar->removeWidget(control);actions->addWidget(control);
             if(previousAction)QWidget::setTabOrder(previousAction,control);previousAction=control;
         }
@@ -1034,6 +1189,20 @@ struct MixerWidget::Impl {
             }
         });
         root->addLayout(transport);
+        auto *presets=new StudioActionLayout;
+        root->addLayout(presets);
+        for (const auto &[label,id] : std::initializer_list<std::pair<QString,QString>>{
+                 {"Solo","Solo"},{"Side by side","Side by side"},{"Stack","Stacked"},{"Inset","Picture in picture"},
+                 {"Grid","Grid"},{"Spotlight","Spotlight"},{"Guests && slots...","Slots"}}) {
+            auto *action=new QPushButton(studioText(label.toUtf8().constData()),q);
+            action->setObjectName("quick"+QString(id).remove(' '));
+            presets->addWidget(action);
+            action->setToolTip(id=="Slots" ? studioText("Assign pictures in this scene and manage guest access.") :
+                studioText("Arrange visible, unlocked pictures. Select a picture first for Solo or Spotlight. Undo restores the previous layout."));
+            QObject::connect(action,&QPushButton::clicked,q,[this,id]{
+                if(id=="Slots") showSlots(); else applyLayout(id,true);
+            });
+        }
 
         panels = new QSplitter(Qt::Horizontal, q);
         auto *sceneBox = new QGroupBox(studioText("Scenes"), panels); auto *sceneLayout = new QVBoxLayout(sceneBox);
@@ -2318,6 +2487,244 @@ struct MixerWidget::Impl {
         message("Chat overlay added. Select it and choose Open / Invite to open the chat dock and feature messages; use Studio mode if you want to stage it before taking it live.");
     }
 
+    bool setupBusy() const {
+        return core->isLive() || q->property("outputBusy").toBool() || recordingBusy() ||
+            virtualCamera->isChecked() || spoutOutput->isChecked() || guestReturnEnabled->isChecked();
+    }
+    void addTemplate(int type) {
+        if(setupBusy()) { message(studioText("Stop outputs and recording before adding a template."));return; }
+        LayoutImport plan;
+        ImportedLayout scene;
+        QStringList labels;
+        const auto add=[&](const char *name,QRectF bounds) {
+            const int slot=labels.size();
+            labels.append(studioText(name));
+            plan.sources.insert(slot,QString());
+            scene.boxes.append({slot,0,bounds,{0,0,1,1},true});
+        };
+        switch(type) {
+        case 0: scene.name=studioText("Solo");add("Presenter",{0,0,1,1});break;
+        case 1: scene.name=studioText("Game");add("Game window",{0,0,1,1});add("Camera",{.66,.64,.32,.32});break;
+        case 2: scene.name=studioText("Interview");add("Host",{0,0,.5,1});add("Guest",{.5,0,.5,1});break;
+        case 3: scene.name=studioText("Vertical");add("Phone camera",{0,0,1,1});break;
+        default:return;
+        }
+        if(sources.size()+labels.size()>32 || scenes.size()>=64) {message(studioText("Make space for this scene and its placeholders first."));return;}
+        if(type==3 && Width>Height) canvasFormat->setCurrentIndex(5);
+        plan.scenes.append(scene);
+        appendLayouts(std::move(plan),projectPath,labels);
+    }
+    void showSetup() {
+        QDialog dialog(q);dialog.setWindowTitle(studioText("Studio setup"));
+        auto *outer=new QVBoxLayout(&dialog);
+        auto *scroll=new QScrollArea(&dialog);
+        scroll->setFrameShape(QFrame::NoFrame);scroll->setWidgetResizable(true);
+        scroll->setAccessibleName(studioText("Setup and rehearsal"));
+        auto *contents=new QWidget;
+        auto *box=new QVBoxLayout(contents);
+        box->setContentsMargins(0,0,0,0);box->setSpacing(8);
+        box->setSizeConstraint(QLayout::SetMinAndMaxSize);
+        scroll->setWidget(contents);outer->addWidget(scroll);
+        auto *heading=note(box,studioText("Start with a scene"));
+        heading->setStyleSheet("font-size:18px;font-weight:600;");
+        auto *templates=new QHBoxLayout; box->addLayout(templates);
+        auto *choice=new QComboBox(&dialog);choice->setObjectName("templateChoice");choice->setAccessibleName(studioText("Show template"));
+        choice->addItems({studioText("Solo · presenter"),studioText("Game · window and camera"),studioText("Interview · two people"),studioText("Vertical · phone")});
+        templates->addWidget(choice,1);
+        auto *add=button("Add scene","addTemplate",templates,&dialog);
+        auto *open=button("Open show","setupOpen",templates,&dialog);
+        auto *import=button("Import layouts","setupImport",templates,&dialog);
+        auto *about=note(box,{});
+        auto *picture=note(box,{});
+        auto *audio=new QHBoxLayout; box->addLayout(audio);
+        auto *meter=new QProgressBar(&dialog);meter->setRange(0,100);meter->setTextVisible(false);
+        meter->setAccessibleName(studioText("Program audio level"));meter->setMaximumHeight(14);audio->addWidget(meter,1);
+        auto *sourceButton=button("Add source","setupSource",audio,&dialog);
+        auto *checks=note(box,{});
+        auto *dest=new QHBoxLayout;box->addLayout(dest);
+        auto *settings=button("Output settings","setupOutput",dest,&dialog);
+        auto *compare=button("Compare encoders","setupCompare",dest,&dialog);
+        auto *title=note(box,studioText("Private rehearsal"));
+        title->setStyleSheet("font-size:18px;font-weight:600;");
+        QString directory=QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+        if(!QDir(directory).exists()) directory=QFileInfo(projectPath).absolutePath();
+        auto *disk=note(box,{});
+        auto *row=new QHBoxLayout;box->addLayout(row);
+        auto *folder=button("Choose folder","setupFolder",row,&dialog);
+        auto *record=button("Record 10 seconds","setupRehearse",row,&dialog);
+        auto *review=button("Last recording","setupReview",row,&dialog);
+        auto *feedback=note(box,{});feedback->setObjectName("setupFeedback");
+        box->addStretch(1);
+        auto *close=new QDialogButtonBox(QDialogButtonBox::Close);outer->addWidget(close);
+        close->button(QDialogButtonBox::Close)->setDefault(true);
+        QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        QObject::connect(add,&QPushButton::clicked,&dialog,[&]{dialog.accept();addTemplate(choice->currentIndex());});
+        QObject::connect(open,&QPushButton::clicked,&dialog,[&]{dialog.accept();q->findChild<QPushButton*>("importShow")->click();});
+        QObject::connect(import,&QPushButton::clicked,&dialog,[&]{dialog.accept();importLayouts();});
+        QObject::connect(sourceButton,&QPushButton::clicked,&dialog,[&]{dialog.accept();addSourceDialog();});
+        QObject::connect(settings,&QPushButton::clicked,&dialog,[&]{dialog.accept();emit q->outputRequested();});
+        QObject::connect(compare,&QPushButton::clicked,&dialog,[&]{compareEncoders();});
+        QObject::connect(review,&QPushButton::clicked,&dialog,[&]{showRecordingSummary();});
+        bool writable=false;
+        const auto updateDisk=[&]{
+            const QStorageInfo storage(directory);
+            writable=QFileInfo(directory).isWritable() && storage.bytesAvailable()>256LL*1024*1024;
+            disk->setText(studioText("Saves ten seconds of Program to %1 · %2 GB free").arg(QDir::toNativeSeparators(directory))
+                .arg(std::max<qint64>(0,storage.bytesAvailable())/1073741824.0,0,'f',1)
+                +(writable?QString():studioText("\nChoose a writable folder with at least 256 MB free.")));
+        };
+        updateDisk();
+        QObject::connect(folder,&QPushButton::clicked,&dialog,[&]{
+            const auto path=QFileDialog::getExistingDirectory(&dialog,studioText("Rehearsal folder"),directory);
+            if(!path.isEmpty()) {directory=path;updateDisk();}
+        });
+        QString rehearsal;
+        QObject::connect(record,&QPushButton::clicked,&dialog,[&]{
+            updateDisk();
+            if(setupBusy() || !writable || !chatPanel->confirmPracticeOutput()) return;
+            const auto name=QString("Studio rehearsal %1-%2.mkv").arg(QDateTime::currentDateTime().toString("yyyyMMdd-hhmmss"),newId().left(6));
+            const auto path=QDir(directory).filePath(name);
+            const auto error=startRecording(path,{},{});
+            if(!error.isEmpty()){feedback->setText(error);return;}
+            rehearsal=path;
+            // Owned by the workspace, so closing setup cannot leave it running.
+            auto *watch=new QTimer(q);watch->setInterval(100);
+            QObject::connect(watch,&QTimer::timeout,q,[this,watch,path,started=QElapsedTimer{}]() mutable {
+                if (recorder.path()!=path || !recorder.active()) {watch->deleteLater();return;}
+                if(!started.isValid() && recorder.status().startsWith("Recording:")) started.start();
+                if((started.isValid() && started.elapsed()>=10000) || recordClock.elapsed()>25000) {
+                    recorder.requestStop();watch->deleteLater();
+                }
+            });
+            watch->start();
+        });
+        QTimer timer;
+        const auto update=[&] {
+            const bool busy=setupBusy();
+            add->setEnabled(!busy);open->setEnabled(!busy);
+            compare->setEnabled(!busy); record->setEnabled(!busy && writable);
+            review->setEnabled(!recordingBusy() && !recordingRecovery.lastPath().isEmpty());
+            about->setText(choice->currentIndex()==3 ? studioText("Adds a placeholder and changes the whole show to portrait if needed. Existing scenes share the canvas.")
+                : studioText("Adds editable placeholders. No devices open until you choose a source."));
+            QStringList issues;
+            bool hasPicture=false, desktop=false, windowAudio=false;
+            for(const auto &s:sources) {
+                if(s->onProgram && s->hasVideo()) {
+                    hasPicture=true;
+                    if(s->layoutPlaceholder) issues.append(s->name+studioText(" · replace via Edit source"));
+                    else if(!s->error.isEmpty() || s->starting) issues.append(s->name+studioText(" · check source"));
+                }
+                if(s->programAudio && !s->muted && s->admitted && (s->onProgram || !s->followsScene)) {
+                    desktop|=s->kind=="desktop"; windowAudio|=s->kind=="window";
+                }
+            }
+            QStringList lines;
+            lines<<studioText("Program · ")+program.name+QString("    %1 × %2 at %3 fps").arg(Width).arg(Height).arg(canvasFps);
+            if(!hasPicture) lines<<studioText("Add a visible picture or take a scene to Program.");
+            if(!issues.isEmpty()) lines<<issues.mid(0,3).join("   /   ");
+            if(privateBreak) lines<<studioText("Private break is active. Program is a silent slate.");
+            else if(studioMode && preview().id!=program.id) lines<<studioText("Preview is different. Take it first if you want to record it.");
+            picture->setText(lines.join("\n"));
+            const auto peak=masterPeak.load()*masterGain.load();
+            meter->setValue(int(std::clamp(peak,0.f,1.f)*100));
+            QStringList details;
+            details<<studioText("Sound · ")+(peak>.01 ? studioText("Program signal detected") : studioText("No signal right now. Check levels and mute."));
+            if(desktop && windowAudio) details<<studioText("Desktop and window sound are both on. Check for doubled audio.");
+            details<<studioText("Listen · ")+(monitorEnable->isEnabled() ? monitorDevice->currentText() : studioText("No playback device. Connect headphones and refresh."));
+            details<<studioText("Output · ")+q->property("destination").toString()+"  "+q->property("destinationCheck").toString();
+            if(!lastOutputError.isEmpty()) details<<studioText("Last output error · ")+lastOutputError.left(150);
+            checks->setText(details.join("\n"));
+            if(!rehearsal.isEmpty() && recorder.path()==rehearsal)
+                feedback->setText(recordingBusy()?studioText("Rehearsal · ")+elapsedLabel(recordClock)+"   "+recorder.status():recorder.status());
+            else if(busy) feedback->setText(studioText("Stop recording, streaming, guest returns and local outputs to rehearse privately."));
+        };
+        QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(200);update();
+        dialog.resize(600,500);dialog.exec();
+    }
+    void showSlots() {
+        QDialog dialog(q);dialog.setWindowTitle(studioText("Guests and slots"));
+        auto *box=new QVBoxLayout(&dialog);
+        const auto sceneId=preview().id;
+        note(box,studioText("Arrange %1").arg(preview().name))->setStyleSheet("font-size:18px;font-weight:600;");
+        note(box,studioMode ? studioText("Assignments affect Preview. Take when ready. Guest audio follows the mixer independently.")
+                            : studioText("Assignments go straight to Program in single canvas mode. Guest audio follows the mixer independently."));
+        auto *slot=new QComboBox;slot->setObjectName("sceneSlot");slot->setAccessibleName(studioText("Position to replace"));
+        auto *pick=new QComboBox;pick->setObjectName("slotSource");pick->setAccessibleName(studioText("Source for this position"));
+        auto *form=new QFormLayout;box->addLayout(form);
+        form->addRow(studioText("Position"),slot);form->addRow(studioText("Picture"),pick);
+        for (const auto &layer:preview().layers) {
+            auto s=source(layer.source);
+            if(s && s->hasVideo() && !layer.locked && layer.visible && s->kind!="chat")
+                slot->addItem(QString("%1 · %2").arg(slot->count()+1).arg(s->name),s->id);
+        }
+        for(const auto &s:sources) if(s->hasVideo() && s->kind!="chat") pick->addItem(s->name+" ["+s->kind+"]",s->id);
+        if(slot->findData(selectedSource)>=0) slot->setCurrentIndex(slot->findData(selectedSource));
+        const auto setPick=[&]{pick->setCurrentIndex(pick->findData(slot->currentData()));};
+        QObject::connect(slot,&QComboBox::currentIndexChanged,&dialog,setPick);setPick();
+        auto *apply=button("Assign or swap in this scene","assignSlot",box,&dialog);
+        apply->setEnabled(slot->count()>0);
+        auto *feedback=note(box,slot->count()?QString():studioText("Show or unlock a picture to make a position available."));
+        QObject::connect(apply,&QPushButton::clicked,&dialog,[&]{
+            const auto id=pick->currentData().toString();
+            if(preview().id!=sceneId || !source(id) || !source(id)->hasVideo()) {dialog.reject();return;}
+            auto &layers=preview().layers;
+            const auto find=[&](const QString &key){return std::find_if(layers.begin(),layers.end(),[&](const auto &l){return l.source==key;});};
+            const auto a=find(slot->currentData().toString()), b=find(id);
+            if(a==layers.end() || a->locked || (b!=layers.end() && b->locked)) {feedback->setText(studioText("This position changed or is locked."));return;}
+            if(a==b) return;
+            if(b!=layers.end()) std::swap(a->source,b->source);
+            else a->source=id;
+            selectedSource=id;
+            rebuild();changed();dialog.accept();
+            message(studioText("Scene updated. Backstage guests remain off air until admitted."));
+        });
+        note(box,studioText("Guest access"))->setStyleSheet("font-size:16px;font-weight:600;");
+        auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setMinimumHeight(140);
+        auto *panel=new QWidget;auto *list=new QVBoxLayout(panel);
+        scroll->setWidget(panel);box->addWidget(scroll,1);
+        QTimer timer;
+        int count=0;
+        for(const auto &s:sources) {
+            if(s->kind!="guest" && s->kind!="wireless") continue;
+            ++count;
+            auto *label=note(list,{});
+            auto *row=new QHBoxLayout;list->addLayout(row);
+            auto *access=button("Guest access","access_"+s->id,row,panel);
+            auto *mute=button("Mute","muteGuest_"+s->id,row,panel);
+            auto *onAir=button("On air","guestAudio_"+s->id,row,panel);
+            const auto id=s->id;
+            const auto refresh=[=,this] {
+                auto item=source(id);
+                if (!item || preview().id!=sceneId) {label->setText(studioText("Source or scene changed"));access->setEnabled(false);mute->setEnabled(false);onAir->setEnabled(false);return;}
+                const bool audio=item->programAudio && !item->muted && item->admitted && !privateBreak && (!item->followsScene || item->onProgram);
+                label->setText(item->name+" · "+studioText(item->admitted?"Admitted":"Backstage")+" · "+
+                    studioText(item->onProgram && !privateBreak?"Picture on":"Picture off")+" · "+studioText(audio?"Audio routed":"Audio off")+" · "+
+                    studioText(item->monitored && monitoring?"Listen on":"Listen off"));
+                access->setText(studioText(item->admitted?"Send backstage":"Admit"));
+                mute->setText(studioText(item->muted?"Unmute":"Mute"));
+                onAir->setText(studioText(item->programAudio?"Keep audio private":"Allow on-air audio"));
+            };
+            QObject::connect(&timer,&QTimer::timeout,&dialog,refresh);
+            QObject::connect(access,&QPushButton::clicked,&dialog,[=,this]{
+                auto item=source(id); if(!item || preview().id!=sceneId)return;
+                q->controlCommand({{"command","guest.set"},{"id",id},{"admitted",!item->admitted}}); refresh();
+            });
+            QObject::connect(mute,&QPushButton::clicked,&dialog,[=,this]{
+                auto item=source(id);if(!item)return;item->muted=!item->muted;rebuildAudio();changed();refresh();
+            });
+            QObject::connect(onAir,&QPushButton::clicked,&dialog,[=,this]{
+                auto item=source(id);if(!item)return;item->programAudio=!item->programAudio;rebuildAudio();changed();refresh();
+            });
+            refresh();
+        }
+        if(!count) note(list,studioText("Invite a guest or wireless camera. Invited sources start backstage."));
+        list->addStretch();timer.start(300);
+        auto *invite=button("Invite guest","slotsInvite",box,&dialog);
+        QObject::connect(invite,&QPushButton::clicked,&dialog,[&]{dialog.accept();addInvite(false);});
+        auto *close=new QDialogButtonBox(QDialogButtonBox::Close);box->addWidget(close);
+        QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        dialog.resize(520,490);dialog.exec();
+    }
     void importLayouts() {
         QVector<LayoutSource> choices;
         for (const auto &item : sources) {
@@ -2327,6 +2734,9 @@ struct MixerWidget::Impl {
         }
         const auto path = projectPath;
         auto plan = chooseLayouts(q,{Width,Height},choices,64-int(scenes.size()),32-int(sources.size()));
+        appendLayouts(std::move(plan),path,{});
+    }
+    void appendLayouts(LayoutImport plan,const QString &path,const QStringList &labels) {
         if (plan.scenes.isEmpty()) return;
         // Local automation can still change the show while a dialog is open.
         std::vector<std::shared_ptr<Source>> created;
@@ -2337,7 +2747,7 @@ struct MixerWidget::Impl {
                 continue;
             }
             auto item = std::make_shared<Source>();
-            item->name = item->locator = studioText("Slot %1").arg(it.key()+1);
+            item->name = item->locator = labels.value(it.key(),studioText("Slot %1").arg(it.key()+1));
             item->kind = "title";
             item->layoutPlaceholder = true;
             item->color = QColor::fromHsv((192+it.key()*67)%360,166,124);
@@ -2365,21 +2775,54 @@ struct MixerWidget::Impl {
             }
             scenes.push_back(std::move(scene));
         }
-        // Append in one undo step. Never switch Program, even in direct mode.
+        // Imports stay off air. Setup templates are selected while offline.
+        if (!labels.isEmpty()) {
+            selectedScene=int(scenes.size())-1;
+            selectedSource=preview().layers.front().source;
+        }
         rebuild();
         changed();
         sceneList->scrollToItem(sceneList->item(int(scenes.size()-plan.scenes.size())));
-        message(studioText("Layouts imported. Select a scene to use it. Edit source replaces a placeholder across scenes."));
+        message(labels.isEmpty() ? studioText("Layouts imported. Select a scene to use it. Edit source replaces a placeholder across scenes.")
+            : studioMode ? studioText("Template added to Preview. Use Edit source, then Take to rehearse Program.")
+                         : studioText("Template added. Use Edit source to replace each labeled placeholder."));
     }
 
-    void applyLayout(const QString &name) {
+    void applyLayout(const QString &name,bool quick=false) {
         std::vector<Layer*> layers;
         for (auto &layer : preview().layers) {
             auto item = source(layer.source);
-            if (layer.visible && item && item->hasVideo() && !layer.locked) layers.push_back(&layer);
+            if (layer.visible && item && item->hasVideo() && !layer.locked &&
+                (!quick || (item->kind!="chat" && !item->transparent && (item->kind!="title" || item->layoutPlaceholder)))) layers.push_back(&layer);
         }
-        if (layers.empty()) return;
-        if (name == "Full") { if (auto *layer = selectedLayer(); layer && !layer->locked) layer->rect = {0, 0, 1, 1}; }
+        if (layers.empty()) {message(studioText("Add or unlock a visible picture first."));return;}
+        if (name=="Solo" || name=="Spotlight") {
+            auto it=std::find(layers.begin(),layers.end(),selectedLayer());
+            if (it==layers.end()) {message(studioText("Select a visible, unlocked picture first."));return;}
+            std::iter_swap(it,layers.begin());
+        }
+        if (name=="Solo") {
+            layers[0]->rect={0,0,1,1};
+            for (size_t i=1;i<layers.size();++i) layers[i]->visible=false;
+            rebuildSources();
+        } else if (name=="Grid") {
+            const int columns=int(std::ceil(std::sqrt(double(layers.size()))));
+            const int rows=(int(layers.size())+columns-1)/columns;
+            for(int i=0;i<int(layers.size());++i) {
+                layers[i]->rect={double(i%columns)/columns,double(i/columns)/rows,1.0/columns,1.0/rows};
+                layers[i]->fit="fill";
+            }
+        } else if (name=="Spotlight") {
+            const bool portrait=Height>Width;
+            const double split=layers.size()==1 ? 1.0 : .72;
+            layers[0]->rect=portrait ? QRectF(0,0,1,split) : QRectF(0,0,split,1);
+            layers[0]->fit="fill";
+            for(size_t i=1;i<layers.size();++i) {
+                const double step=1.0/(layers.size()-1);
+                layers[i]->rect=portrait ? QRectF((i-1)*step,split,step,1-split) : QRectF(split,(i-1)*step,1-split,step);
+                layers[i]->fit="fill";
+            }
+        } else if (name == "Full") { if (auto *layer = selectedLayer(); layer && !layer->locked) layer->rect = {0, 0, 1, 1}; }
         else if (name == "Side by side") {
             for (size_t i = 0; i < layers.size(); ++i) layers[i]->rect = {static_cast<double>(i)/layers.size(), 0, 1.0/layers.size(), 1};
         } else if (name == "Stacked") {
@@ -2389,7 +2832,10 @@ struct MixerWidget::Impl {
             }
         } else {
             layers[0]->rect = {0, 0, 1, 1};
-            for (size_t i = 1; i < layers.size(); ++i) layers[i]->rect = {0.68, 0.66, 0.30, 0.30};
+            const int rows=std::min(4,int(layers.size())-1);
+            const double h=std::min(.30,.90/std::max(1,rows));
+            const double w=std::min(.30,.9/std::max(1,int(layers.size()+2)/4));
+            for (int i=1;i<int(layers.size());++i) layers[i]->rect={.98-w*(1+(i-1)/rows),.96-h*(1+(i-1)%rows),w,h};
         }
         syncInspector(); changed();
     }
@@ -2532,7 +2978,7 @@ struct MixerWidget::Impl {
         auto recordingState = recorder.status();
         const auto plan = recordingPlan.load();
         for (const auto &iso : plan->isos) recordingState += " | "+iso.recorder->status();
-        const auto recordingText = recordingState + (recorder.active() && remaining >= 0 ? QString(" / ~%1 min disk remaining").arg(remaining/(60*(1+2*plan->isos.size()))) : QString());
+        const auto recordingText = (recorder.active() ? elapsedLabel(recordClock)+"  " : QString()) + recordingState + (recorder.active() && remaining >= 0 ? QString(" / ~%1 min disk remaining").arg(remaining/(60*(1+2*plan->isos.size()))) : QString());
         if (recordingStatus->text() != recordingText) {
             recordingStatus->setText(recordingText); recordingStatus->setVisible(!recordingText.isEmpty());
             // Disk estimates remain readable without repeatedly interrupting
@@ -3320,7 +3766,11 @@ void MixerWidget::setOutputState(const QString &label, const QString &status, bo
     impl_->startOutput->setText(label); impl_->startOutput->setAccessibleName(label);
     impl_->startOutput->setEnabled(enabled); impl_->recordOutput->setEnabled(!impl_->recordingBusy() || impl_->recordingActive());
     activeButton(impl_->startOutput,active);
-    const auto detail=active?status:QString(status).replace("Select a window to capture", "Mixer ready");
+    if(statusClass=="error") impl_->lastOutputError=status;
+    if(active && statusClass=="live" && !impl_->liveClock.isValid()) impl_->liveClock.start();
+    if(!active) impl_->liveClock.invalidate();
+    impl_->destinations->setVisible(active && impl_->core->getOutputStatus().destinations.size()==2);
+    const auto detail=active?(impl_->liveClock.isValid()?impl_->elapsedLabel(impl_->liveClock)+"  ":QString())+status:QString(status).replace("Select a window to capture", "Mixer ready");
     impl_->startOutput->setToolTip(detail);impl_->startOutput->setAccessibleDescription(detail);
     impl_->outputStatus->setText(detail);impl_->outputStatus->setAccessibleName(detail);
     const bool routine=statusClass=="idle"||status.endsWith("/ Mixer ready")||status.endsWith("/ Select a window to capture");

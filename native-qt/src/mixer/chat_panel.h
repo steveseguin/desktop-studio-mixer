@@ -52,6 +52,7 @@ private:
     QWidget *tray_;
     QWidget *setup_;
     QPushButton *addMore_;
+    QPushButton *nextSaved_;
     bool setupOpen_ = false;
     bool syncingSelection_ = false;
     QVBoxLayout *chips_;

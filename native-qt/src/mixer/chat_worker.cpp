@@ -52,6 +52,8 @@ struct Page:QWidget {
     ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> web;
     std::map<QString,ComPtr<ICoreWebView2Frame2>> captureFrames;
     QSet<qint64> deletedIds;
+    QSet<QString> kickMessages;
+    std::deque<QString> kickOrder;
     qint64 probeAt=0, retryAt=0;int retrySeconds=60;bool probePending=false, terminal=false;
     QWidget *browserArea=nullptr;QLabel *accountLocation=nullptr,*accountHelp=nullptr;QPushButton *accountBack=nullptr;UINT64 accountNavigation=0;
     Page(Host &h,int i,QString r,QString u):host(h),id(i),role(r),url(u){
@@ -182,6 +184,7 @@ struct Host {
                 if(input["chatmessage"].toString().size()>8000||comment.size()>8000||input["chatname"].toString().size()>256){++oversizedMessages;fail("Comment exceeds the size limit");return;}
                 QJsonObject clean;
                 for (const auto &key : {"chatname","hasDonation","membership","event"}) if(input[key].isString()) clean[key]=input[key].toString().left(256);
+                if(input["mod"].toBool())clean["mod"]=true;
                 if(input["event"].isBool()&&input["event"].toBool())clean["event"]="notice";
                 QJsonObject meta;const auto incomingMeta=input["meta"].toObject();
                 for(const auto *key:{"tiktokGiftStreakId","giftName"})if(incomingMeta[key].isString()&&incomingMeta[key].toString().size()<=256)meta[key]=incomingMeta[key];
@@ -207,6 +210,17 @@ struct Host {
                 auto origin=page(payload["tid"].toInt());
                 if(!origin){fail("Unknown capture");return;}
                 if(origin->deletedIds.contains(payload["id"].toInteger())){ok();return;}
+                // Kick can replay its recent history after a reconnect. Use only
+                // the provider's validated UUID. Repeated text is legitimate.
+                const auto uuid=payload["meta"].toObject()["messageId"].toString().toLower();
+                if(origin->property("platform")=="Kick" && uuid.size()==36) {
+                    if(origin->kickMessages.contains(uuid)){ok();return;}
+                    origin->kickOrder.push_back(uuid);origin->kickMessages.insert(uuid);
+                    if(origin->kickOrder.size()>2000){
+                        origin->kickMessages.remove(origin->kickOrder.front());
+                        origin->kickOrder.pop_front();
+                    }
+                }
                 payload["capture_epoch"]=captureEpoch;
                 const auto avatar=chatAvatarUrl(payload["chatimg"].toString());
                 if(avatar.isEmpty())payload.remove("chatimg");else payload["chatimg"]=avatar;

@@ -25,7 +25,21 @@ The December 13 review used the packaged Windows app and fresh profiles. The ref
 | SSN App, `93f79e8` | The source rail and Multistream page separate incoming media from destination status. Music and automation are separate tools. | Keep advanced tools optional. Reuse the destination model and share an encode across compatible destinations. Avoid loading a second chat system on every startup. |
 | Game Capture, `e454ee0` | Basic setup is short. Advanced settings and stream health are distinct. | Keep protocol details behind Output settings. Reuse the single-pass conversion approach, then add in-app encoder measurements and visible fallback reasons. |
 
-## Priorities and acceptance
+## Implementation status, December 13
+
+The follow-up Windows build implements a first pass across the four priorities below. The remaining items are follow-up work and acceptance criteria.
+
+| Area | Available in Desktop Studio | Next evidence to collect |
+| --- | --- | --- |
+| Getting started | Four starter scenes, Program checks, a private ten-second rehearsal, recording review and MP4 export | First-time completion on a laptop, recovery after interruption, keyboard-only use and editor import |
+| Solo operation | Six layout shortcuts, scene-specific slot swapping and separate guest admission, mute and audio controls | Real guest return audio and cramped layouts with four callers |
+| Comments | Private Lite operator and optional scrolling overlay, native moderator filter, operator text size and a saved-comment preview queue | Live provider coverage, long scrollback and reconnect handling for each service |
+| Encoding | Local, optional comparison of Auto, NVENC, Quick Sync, AMF and software with a decoded recording per candidate | Sustained game load, multiple driver versions and the cost of assigning recording to another GPU |
+| Publishing | Two matching RTMP or RTMPS outputs share H.264 with separate queues, reconnect and stop controls. Program recording has its own encoder. | Long RTMPS runs against providers, upload saturation and service-specific ingest behavior |
+
+Keep automatic replies, spoken comments and unattended posting out of the default workflow. The operator explicitly approves featured comments. Use the separately enabled Lite overlay for an uncurated feed. Keep different aspect ratios, bitrates or per-platform graphics for a future multi-encode workflow. Sharing a single video stream keeps the common two-service case simple.
+
+## Original priorities and acceptance criteria
 
 ### 1. Make the first successful recording easy
 

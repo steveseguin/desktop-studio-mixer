@@ -18,6 +18,10 @@ A Windows studio for live streams, podcasts, interviews and recordings. Mix came
 
 ### New since 0.9.4
 
+- **[Setup and rehearsal](docs/mixer-guide.md#setup-and-rehearsal)** offers four starter scenes, audio and video checks, an encoder comparison and a private ten-second recording with playback and MP4 export.
+- **Guests and slots** assigns or swaps pictures within one scene. The layout buttons below the canvas arrange presenters with a click.
+- **Chat** adds moderator filtering, operator text sizes and a private preview queue for saved comments.
+- **[Two RTMP destinations](docs/mixer-streaming.md#two-rtmp-destinations)** share a video encoder. Stop or restart either feed while the other and your independent recording keep running.
 - **[Import layouts](docs/mixer-guide.md#import-vdoninja-layouts)** from VDO.Ninja Mixer or Live Studio. Preview the scenes, assign cameras or guests and fill empty slots later.
 - **[Social Stream Lite](docs/mixer-guide.md#social-stream-lite)** opens in a private window and can feed a scrolling, transparent chat overlay.
 
@@ -35,6 +39,7 @@ Browser sources require [Microsoft WebView2 Evergreen](https://developer.microso
 | --- | --- |
 | Recommended resolution, bitrate, encoder settings and CPU/GPU cost | [Illustrated encoder guide](https://steveseguin.github.io/desktop-studio-mixer/docs/encoder-guide/) |
 | Scenes, camera controls, guests, audio and recording recovery | [User guide](docs/mixer-guide.md) |
+| Windows workflows, GPU measurements and remaining limits | [Packaged app review](docs/studio-all-in-one-review.md) |
 | Destinations, codecs, bitrate and loss recovery | [Streaming guide](docs/mixer-streaming.md) |
 | AI assistants, CLI, API and headless control | [Automation](docs/mixer-automation.md) |
 | Browser isolation, requirements, building and test results | [Technical details](docs/mixer-technical.md) |

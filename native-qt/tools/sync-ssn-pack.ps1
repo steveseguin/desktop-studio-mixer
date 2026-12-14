@@ -13,17 +13,27 @@ if (!(Test-Path -LiteralPath (Join-Path $Source 'manifest.json'))) {
 $manifest = Get-Content -LiteralPath (Join-Path $Source 'manifest.json') -Raw | ConvertFrom-Json
 $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $queue = [Collections.Generic.Queue[string]]::new()
-function Add-Asset([string]$relative) {
+function Add-Asset([string]$relative, [switch]$ContentScript) {
     $relative = ($relative -split '[?#]')[0].Replace('\','/')
     if ($relative -match '(^|/)thirdparty/(kokoro|kitten|neural-tts|piper|espeak|transformers|ort[.-]|tf[.-]|metadata\.json|model\.json)') { return }
-    if (!$relative -or $relative -match '(^|/)(docs?|tests?|node_modules|\.git)/' -or $relative -match '://|^data:') { return }
+    if (!$relative -or $relative -match '(^|/)(tests?|node_modules|\.git)/' -or $relative -match '://|^data:') { return }
+    # The overlay gallery registers a content script under docs/js. Include
+    # explicitly declared scripts while still skipping general documentation.
+    if ($relative -match '(^|/)docs?/' -and !$ContentScript) { return }
     $full = [IO.Path]::GetFullPath((Join-Path $Source $relative))
     if (!$full.StartsWith($Source + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $full -PathType Leaf)) { return }
     $relative = $full.Substring($Source.Length+1).Replace('\','/')
     if ($files.Add($relative)) { $queue.Enqueue($relative) }
 }
 foreach ($name in @('manifest.json','background.html','featured.html','loader.js','LICENSE','LICENSE.txt','LICENCE','favicon.ico','translations/en.json','translations/es.json','translations/fr.json')) { Add-Asset $name }
-foreach ($entry in $manifest.content_scripts) { foreach ($name in $entry.js) { Add-Asset $name } }
+foreach ($entry in $manifest.content_scripts) {
+    foreach ($name in $entry.js) {
+        if (!$name) { continue }
+        Add-Asset $name -ContentScript
+        $canonical = $name.Replace('\','/') -replace '^(\./)+',''
+        if (!$files.Contains($canonical)) { throw "SSN content script missing from pack: $name" }
+    }
+}
 # Follow static local dependencies, including loader.js's ordered module list.
 while ($queue.Count) {
     $relative = $queue.Dequeue()

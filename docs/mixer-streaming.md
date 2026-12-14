@@ -44,7 +44,17 @@ Packaged measurements, CPU contention results and remaining hardware limits: [en
 
 ## RTSP and VRChat output
 
-Advanced output settings offer **RTSP / VRChat (TCP)** and **RTSP (UDP)**, alongside RTMP/RTMPS, SRT and WHIP. RTSP sends H.264/AAC to a publishing server; TCP also accepts `rtspt://`. Use the server's viewing link in VRChat. See the [setup and automation guide](https://github.com/steveseguin/desktop-studio-mixer/blob/main/docs/rtsp-vrchat-output.md).
+Advanced output settings offer **RTSP / VRChat (TCP)** and **RTSP (UDP)**, alongside RTMP/RTMPS, SRT and WHIP. RTSP sends H.264/AAC to a publishing server. TCP also accepts `rtspt://`. Use the server's viewing link in VRChat. See the [setup and automation guide](https://github.com/steveseguin/desktop-studio-mixer/blob/main/docs/rtsp-vrchat-output.md).
+
+## Two RTMP destinations
+
+In **Output settings**, select RTMP, enter the first server and stream key, and check **Also send to a second RTMP server**. Enter the second URL and key. Use different destinations. Each URL can use RTMP or RTMPS. Second-server settings last for this session and clear when changing protocols.
+
+Both services receive the same H.264 video, layout, frame rate, bitrate and audio mix. One encoder supplies video to both. Allow upload capacity for both streams plus network overhead. Choose a format both providers accept.
+
+Click **GO LIVE** once. Open **Destinations** to see per-server progress and retries. A disconnected feed automatically retries and waits for a new keyframe. Use **Stop destination** to pause one feed, then **Restart destination** to rejoin. Leave at least one enabled. The main Stop button ends both. The separate **Record** control stays independent.
+
+For automation, pass `second_url` and optionally `second_credential` with `output.configure`. Check `output.destinations` in state. Use `output.destination` with `index` 1 or 2 and `enabled` true or false during the stream.
 
 ## Publishing recovery
 

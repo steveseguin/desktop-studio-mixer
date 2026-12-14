@@ -628,6 +628,17 @@
         "command"
       ]
     },
+    "output.destination": {
+      "description": "Stop or restart one member of an active RTMP pair. Leave at least one enabled.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {"const": "output.destination"},
+        "index": {"type":"integer","minimum":1,"maximum":2},
+        "enabled": {"type":"boolean"}
+      },
+      "required": ["command","index","enabled"]
+    },
     "output.configure": {
       "description": "Configure output without starting it. Credential is token/key/passphrase for WHIP/RTMP/SRT. Secrets never appear in state.",
       "type": "object",
@@ -659,6 +670,8 @@
           "type": "string",
           "maxLength": 4096
         },
+        "second_url": {"type":"string","maxLength":8192},
+        "second_credential": {"type":"string","maxLength":4096},
         "stream_id": {
           "type": "string",
           "maxLength": 512
@@ -1176,6 +1189,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 8000
+            },
+            "mod": {
+              "type": "boolean"
             },
             "hasDonation": {
               "type": "string",

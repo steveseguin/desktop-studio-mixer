@@ -1601,6 +1601,11 @@ std::string VersusApp::getShareLink() const {
     return url;
 }
 
+bool VersusApp::setDestinationEnabled(int index, bool enabled) {
+    const auto session = externalOutput_.load();
+    return session && session->setDestinationEnabled(index, enabled);
+}
+
 output::Status VersusApp::getOutputStatus() const {
     auto external = externalOutput_.load();
     return external ? external->status() : output::Status{};

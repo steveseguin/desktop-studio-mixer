@@ -96,6 +96,7 @@ struct Session::Impl {
     MediaConfig media;
     std::function<void()> requestKeyframe;
     std::atomic<bool> stopping{true}, restartRequested{false};
+    std::atomic<bool> suspended{false};
     std::thread worker;
     mutable std::mutex mutex;
     std::condition_variable ready;
@@ -117,7 +118,7 @@ struct Session::Impl {
         queue.clear(); queuedBytes = 0;
     }
     bool push(Packet packet) {
-        if (stopping.load() || packet.data.isEmpty()) return false;
+        if (stopping.load() || suspended.load() || packet.data.isEmpty()) return false;
         std::lock_guard lock(mutex);
         if (current.state == State::Error) return false;
         if (queuedBytes + size_t(packet.data.size()) > kMaximumQueueBytes ||
@@ -151,7 +152,7 @@ struct Session::Impl {
     }
     bool pause(int milliseconds) {
         std::unique_lock lock(mutex);
-        ready.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return stopping.load(); });
+        ready.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return stopping.load() || suspended.load(); });
         return !stopping.load();
     }
 
@@ -547,7 +548,9 @@ struct Session::Impl {
         int attempt = 0;
         bool freshRetry = false;
         while (!stopping.load()) {
-            clearQueue(); restartRequested.store(false);
+            // Recording begins at start(). Packets queued while the worker
+            // loads can already contain the first IDR and its matching audio.
+            if (config.protocol != Protocol::Recording) { clearQueue(); restartRequested.store(false); }
             setState(attempt ? State::Reconnecting : State::Connecting,
                      std::string(attempt ? "Reconnecting to " : "Connecting to ") + destinationLabel(config));
             try {
@@ -583,8 +586,17 @@ struct Session::Impl {
     void runIsolated() {
         uint64_t crashes = 0;
         while (!stopping.load()) {
+            if (suspended.load()) {
+                clearQueue();
+                setState(State::Stopped, "Destination stopped");
+                std::unique_lock lock(mutex);
+                ready.wait(lock, [&]{ return stopping.load() || !suspended.load(); });
+                if (stopping.load()) break;
+                current.state = State::Connecting;
+                current.message = "Connecting to " + destinationLabel(config);
+            }
             mixer::ProcessWorker process;
-            clearQueue(); restartRequested = false;
+            if (config.protocol != Protocol::Recording) { clearQueue(); restartRequested = false; }
             QJsonObject command{{"op", "start"}, {"protocol", int(config.protocol)}, {"url", QString::fromStdString(config.url)},
                 {"bearer", QString::fromStdString(config.bearerToken)}, {"key", QString::fromStdString(config.streamKey)},
                 {"streamId", QString::fromStdString(config.streamId)}, {"passphrase", QString::fromStdString(config.passphrase)},
@@ -594,12 +606,15 @@ struct Session::Impl {
                 {"ice", int(media.iceMode)}, {"ffmpeg", QString::fromStdString(media.ffmpegPath)}};
             QJsonArray trackNames; for (const auto &name : media.audioTrackNames) trackNames.append(QString::fromStdString(name)); command["audioTrackNames"] = trackNames;
             bool started = process.start("output") && process.call(command)["ok"].toBool();
-            if (started) { clearQueue(); restartRequested = false; requestKeyframe(); }
+            if (started) {
+                if (config.protocol != Protocol::Recording) { clearQueue(); restartRequested = false; }
+                requestKeyframe();
+            }
             qint64 keyframes = -1;
             auto seen = Clock::now(); qint64 heartbeat = -1;
             bool permanentError = false;
             try {
-                while (started && !stopping.load() && process.alive()) {
+                while (started && !stopping.load() && !suspended.load() && process.alive()) {
                     const auto state = process.status();
                     if (state.contains("state")) {
                         const auto beat = state["heartbeat"].toInteger();
@@ -631,6 +646,7 @@ struct Session::Impl {
                 }
             } catch (...) { /* A full queue restarts this destination only. */ }
             const auto final = process.stop();
+            if (suspended.load() && !stopping.load()) continue;
             if (final.contains("state") && final["state"].toInt() == int(State::Error)) {
                 setState(State::Error, final["message"].toString().toStdString()); permanentError = true;
             }
@@ -656,7 +672,19 @@ struct Session::Impl {
 };
 
 Session::Session(Config config, MediaConfig media, std::function<void()> requestKeyframe)
-    : impl_(std::make_unique<Impl>(std::move(config), std::move(media), std::move(requestKeyframe))) {}
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(media), std::move(requestKeyframe))) {
+    if (!impl_->config.secondUrl.empty()) {
+        Config second;
+        second.protocol = Protocol::Rtmp;
+        second.url = impl_->config.secondUrl;
+        second.streamKey = impl_->config.secondKey;
+        second.aacBitrateKbps = impl_->config.aacBitrateKbps;
+        // A forced IDR can restart a vendor process. Each muxer waits for
+        // the next regular keyframe instead of interrupting the other feed.
+        impl_->requestKeyframe = [] {};
+        second_ = std::make_unique<Session>(std::move(second), impl_->media, [] {});
+    }
+}
 Session::~Session() { stop(); }
 bool Session::start() {
     if (impl_->media.audioTrackNames.size() > 17 || (impl_->config.protocol != Protocol::Recording && impl_->media.audioTrackNames.size() > 1)) {
@@ -668,24 +696,40 @@ bool Session::start() {
     if (usesPcmInput() && !QFileInfo::exists(QString::fromStdString(impl_->media.ffmpegPath))) {
         impl_->setState(State::Error, "Output FFmpeg is unavailable."); return false;
     }
-    if (!impl_->stopping.exchange(false)) return true;
+    {
+        std::lock_guard lock(impl_->mutex);
+        if (!impl_->stopping.load()) return true;
+        impl_->queue.clear(); impl_->queuedBytes=0;
+        impl_->restartRequested=false; impl_->suspended=false;
+        impl_->stopping=false;
+    }
+    if (second_ && !second_->start()) {
+        impl_->stopping = true;
+        impl_->setState(State::Error,"Second destination could not start.");
+        return false;
+    }
     impl_->setState(State::Connecting, "Connecting to " + destinationLabel(impl_->config));
     impl_->worker = std::thread([this] { impl_->run(); });
     return true;
 }
 void Session::stop() {
-    impl_->stopping.store(true); impl_->ready.notify_all();
+    { std::lock_guard lock(impl_->mutex); impl_->stopping.store(true); }
+    impl_->ready.notify_all();
+    if (second_) second_->stop();
     if (impl_->worker.joinable()) impl_->worker.join();
 }
 bool Session::wantsVideo() const {
+    if (second_ && second_->wantsVideo()) return true;
     std::lock_guard lock(impl_->mutex);
-    return !impl_->stopping.load() && impl_->current.state != State::Error;
+    return !impl_->suspended.load() && !impl_->stopping.load() && impl_->current.state != State::Error;
 }
 bool Session::wantsAudio() const { return impl_->media.audioEnabled && wantsVideo(); }
 bool Session::usesPcmInput() const { return impl_->config.protocol == Protocol::Recording || impl_->config.protocol == Protocol::Rtmp || impl_->config.protocol == Protocol::Srt || impl_->config.protocol == Protocol::Udp || impl_->config.protocol == Protocol::Rist || isRtsp(impl_->config.protocol); }
 bool Session::sendVideo(const webrtc::EncodedVideoPacket &packet, int width, int height) {
-    return impl_->push({Packet::Kind::Video, QByteArray(reinterpret_cast<const char *>(packet.data.data()), packet.data.size()),
-                        packet.pts, width, height, packet.isKeyframe});
+    Packet frame{Packet::Kind::Video, QByteArray(reinterpret_cast<const char *>(packet.data.data()), packet.data.size()),
+                        packet.pts, width, height, packet.isKeyframe};
+    const bool copied = second_ && second_->impl_->push(frame);
+    return impl_->push(std::move(frame)) || copied;
 }
 bool Session::sendOpus(const webrtc::EncodedAudioPacket &packet) {
     if (usesPcmInput() || packet.pcm) return false;
@@ -700,11 +744,48 @@ bool Session::sendPcm(const std::vector<float> &stereo48k, int64_t pts, int trac
         for (size_t i = 0; i < mono.size(); ++i) mono[i] = (stereo48k[i * 2] + stereo48k[i * 2 + 1]) * 0.5f;
         bytes = QByteArray(reinterpret_cast<const char *>(mono.data()), mono.size() * sizeof(float));
     } else bytes = QByteArray(reinterpret_cast<const char *>(stereo48k.data()), stereo48k.size() * sizeof(float));
-    return impl_->push({Packet::Kind::Pcm, std::move(bytes), pts,0,0,false,track});
+    Packet chunk{Packet::Kind::Pcm, std::move(bytes), pts,0,0,false,track};
+    const bool copied = second_ && second_->impl_->push(chunk);
+    return impl_->push(std::move(chunk)) || copied;
+}
+bool Session::setDestinationEnabled(int index, bool enabled) {
+    if (!second_ || index < 0 || index > 1 || impl_->stopping.load()) return false;
+    auto &dest = index ? *second_->impl_ : *impl_;
+    auto &other = index ? *impl_ : *second_->impl_;
+    if (!enabled && other.suspended.load()) return false;
+    {
+        std::lock_guard lock(dest.mutex);
+        if (dest.current.state == State::Error) return false;
+        dest.suspended.store(!enabled);
+    }
+    dest.ready.notify_all();
+    return true;
 }
 Status Session::status() const {
     std::lock_guard lock(impl_->mutex);
     auto status = impl_->current; status.queuedBytes = impl_->queuedBytes;
+    if (second_) {
+        const auto second = second_->status();
+        const auto add = [&](const Impl &dest, const Status &s) {
+            status.destinations.push_back({destinationLabel(dest.config), s.message, s.state, !dest.suspended.load(),
+                                           s.reconnects, s.videoPackets, s.audioPackets});
+        };
+        add(*impl_, status);
+        add(*second_->impl_, second);
+        status.videoPackets += second.videoPackets; status.audioPackets += second.audioPackets;
+        status.videoBytes += second.videoBytes; status.audioBytes += second.audioBytes;
+        status.queuedBytes += second.queuedBytes; status.reconnects += second.reconnects;
+        int live = 0, failed = 0;
+        for (const auto &d : status.destinations) {
+            live += d.state == State::Live;
+            failed += d.state == State::Error || !d.enabled;
+        }
+        status.state = live ? State::Live : failed==2 ? State::Error :
+            status.reconnects ? State::Reconnecting : State::Connecting;
+        status.message = std::to_string(live) + "/2 destinations live";
+        for (const auto &d : status.destinations)
+            if (d.state != State::Live) status.message += " | " + d.label + " " + d.message;
+    }
     return status;
 }
 } // namespace versus::output

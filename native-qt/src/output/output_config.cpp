@@ -34,6 +34,17 @@ Protocol parseProtocol(const std::string &name) {
 }
 
 std::string validateConfig(const Config &config) {
+    if (!config.secondUrl.empty() || !config.secondKey.empty()) {
+        if (config.protocol != Protocol::Rtmp) return "Two destinations require RTMP or RTMPS.";
+        Config second;
+        second.protocol = Protocol::Rtmp;
+        second.url = config.secondUrl;
+        second.streamKey = config.secondKey;
+        const auto error = validateConfig(second);
+        if (!error.empty()) return "Second destination: " + error;
+        if (QUrl(QString::fromStdString(destinationUrl(config))) == QUrl(QString::fromStdString(destinationUrl(second))))
+            return "Choose two different RTMP destinations.";
+    }
     if (config.protocol == Protocol::VdoNinja) return {};
     for (const auto *value : {&config.url, &config.bearerToken, &config.streamKey, &config.streamId, &config.passphrase}) {
         if (value->size() > 16384 || std::any_of(value->begin(), value->end(), [](unsigned char c) { return c < 32 || c == 127; }))

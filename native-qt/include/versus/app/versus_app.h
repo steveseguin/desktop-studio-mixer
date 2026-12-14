@@ -215,6 +215,7 @@ class VersusApp {
 
     std::string getShareLink() const;
     output::Status getOutputStatus() const;
+    bool setDestinationEnabled(int index, bool enabled);
     bool isExternalOutput() const { return static_cast<bool>(externalOutput_.load()); }
     void onRuntimeEvent(RuntimeEventCallback cb);
 

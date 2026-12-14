@@ -1,5 +1,6 @@
 ﻿#include "versus/mixer/mixer_widget.h"
 #include <QTabWidget>
+#include "../mixer/encoder_check.h"
 #include "versus/ui/main_window.h"
 #include "versus/ui/studio_preferences.h"
 #include "versus/control/studio_contract.h"
@@ -726,6 +727,24 @@ MainWindow::MainWindow(
             tabs->setCurrentIndex(1);
             advancedToggle_->setChecked(true);
         });
+        connect(studio, &versus::mixer::MixerWidget::encoderCheckRequested, this, [this,studio]() {
+            if (isLive_ || startInProgress_ || stopInProgress_ || hasPendingAsyncOperation()) return;
+            const auto size=studio->canvasSize();
+            const auto fps=studio->canvasFrameRate();
+            const auto kbps=selectedBitrateKbps();
+            auto chosen=mixer::checkEncoders(this,size,fps,kbps);
+            if (chosen.isEmpty()) return;
+            if (isLive_ || startInProgress_ || stopInProgress_ || size!=studio->canvasSize() ||
+                fps!=studio->canvasFrameRate() || selectedBitrateKbps()!=kbps) {
+                updateStatus("Output changed. Run the comparison again.","error");
+                return;
+            }
+            const int index=encoderSelect_->findData(chosen);
+            if (index>=0) {
+                encoderSelect_->setCurrentIndex(index);
+                updateStatus(studioText("Output encoder set to %1").arg(encoderSelect_->currentText()),"ready");
+            }
+        });
         connect(studio, &versus::mixer::MixerWidget::toggleOutputRequested, this, [this]() {
             if (!isLive_ && !startInProgress_ && !stopInProgress_)
                 sourceModeSelect_->setCurrentIndex(sourceModeSelect_->findData("mixer"));
@@ -742,7 +761,16 @@ MainWindow::MainWindow(
         });
         auto *studioStatusTimer = new QTimer(studio);
         connect(studioStatusTimer, &QTimer::timeout, studio, [this, studio]() {
-            const auto destination = outputSelect_ ? outputSelect_->currentText() : QString();
+            const auto config=outputConfigFromUi();
+            const auto destination=QString::fromStdString(output::destinationLabel(config)) +
+                (config.secondUrl.empty() ? QString() : studioText(" + second destination"));
+            studio->setProperty("destination",destination);
+            studio->setProperty("destinationCheck",config.protocol==output::Protocol::VdoNinja
+                ? (streamIdInput_->text().trimmed().isEmpty() ? studioText("Set a VDO.Ninja stream ID") : QString())
+                : secondOutputCheck_->isChecked() && config.secondUrl.empty() ? studioText("Enter a second RTMP URL")
+                : config.protocol==output::Protocol::Recording ? (config.url.empty() ? studioText("Choose a recording file") : QString())
+                : QString::fromStdString(output::validateConfig(config)));
+            studio->setProperty("outputBusy",isLive_ || startInProgress_ || stopInProgress_);
             studio->setOutputState(goLiveButton_->text(), destination+" / "+statusLabel_->text(),
                 goLiveButton_->isEnabled(), isLive_ || startInProgress_ || stopInProgress_, statusLabel_->property("outputStatusClass").toString());
         });
@@ -989,7 +1017,12 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         const auto outputState = core_->getOutputStatus();
         const bool external = core_->isExternalOutput();
         static const char *outputStates[]{"stopped", "connecting", "live", "reconnecting", "error"};
+        QJsonArray destinations;
+        for (const auto &d : outputState.destinations) destinations.append(QJsonObject{
+            {"label",QString::fromStdString(d.label)},{"state",outputStates[int(d.state)]},{"enabled",d.enabled},
+            {"reconnects",qint64(d.reconnects)},{"video_packets",qint64(d.videoPackets)},{"audio_packets",qint64(d.audioPackets)}});
         state["output"] = QJsonObject{{"protocol", outputSelect_->currentData().toString()},
+            {"destinations",destinations},
             {"active", isLive_}, {"live", isLive_ && (!external || outputState.state == output::State::Live)},
             {"state", !isLive_ && !startInProgress_ && !stopInProgress_ && statusLabel_->property("outputStatusClass") == "error" ? "error" :
                 external ? outputStates[int(outputState.state)] : isLive_ ? "live" : startInProgress_ ? "connecting" : "stopped"},
@@ -1053,6 +1086,11 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         if (!startInProgress_ && !isLive_) return fail(statusLabel_->text());
         return {{"ok", true}, {"asynchronous", true}};
     }
+    if (command == "output.destination") {
+        if (!isLive_ || stopInProgress_ || !core_->setDestinationEnabled(request["index"].toInt()-1,request["enabled"].toBool()))
+            return fail("Choose an active RTMP pair. Use Stop output to stop both destinations.");
+        return {{"ok",true},{"asynchronous",true}};
+    }
     if (command == "output.configure") {
         if (isLive_ || startInProgress_ || stopInProgress_ || hasPendingAsyncOperation()) return fail("Stop output before configuring it");
         const auto requestedProtocol = request["protocol"].toString();
@@ -1060,6 +1098,11 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         output::Config config;
         config.protocol = output::parseProtocol(protocol.toStdString());
         config.url = request["url"].toString().toStdString();
+        config.secondUrl = request["second_url"].toString().trimmed().toStdString();
+        config.secondKey = request["second_credential"].toString().toStdString();
+        if (request.contains("second_url") || request.contains("second_credential")) {
+            if (protocol != "rtmp" || config.secondUrl.empty()) return fail("Enter a second RTMP destination URL.");
+        }
         const auto credential = request["credential"].toString().toStdString();
         if (protocol == "whip") config.bearerToken = credential;
         if (protocol == "rtmp" || protocol == "udp" || protocol == "rist" || output::isRtsp(config.protocol)) config.streamKey = credential;
@@ -1077,6 +1120,9 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         const int encoder = request.contains("encoder") ? encoderSelect_->findData(request["encoder"].toString()) : -1;
         if (request.contains("encoder") && encoder < 0) return fail("Encoder is unavailable");
         outputSelect_->setCurrentIndex(outputSelect_->findData(protocol));
+        secondOutputCheck_->setChecked(!config.secondUrl.empty());
+        secondOutputUrl_->setText(QString::fromStdString(config.secondUrl));
+        secondOutputKey_->setText(QString::fromStdString(config.secondKey));
         outputUrlInput_->setText(request["url"].toString()); outputSecretInput_->setText(request["credential"].toString());
         outputStreamIdInput_->setText(request["stream_id"].toString()); outputLatencySpin_->setValue(config.latencyMs);
         outputWhipPlayoutSpin_->setValue(config.whipPlayoutMs); outputWhipHistorySpin_->setValue(config.whipHistoryMs); outputWhipRedCheck_->setChecked(config.whipAudioRed);
@@ -1930,6 +1976,30 @@ void MainWindow::setupUI() {
     outputSecretLabel_ = new QLabel(studioText("Bearer token"), this);
     auto *outputSecretRow = wrapSensitiveLineEdit(outputSecretInput_, &outputSecretRevealButton_, "output credential", this);
     outputForm_->addRow(outputSecretLabel_, outputSecretRow ? outputSecretRow : outputSecretInput_);
+    secondOutputCheck_ = new QCheckBox(studioText("Also send to a second RTMP server"), this);
+    secondOutputCheck_->setObjectName("secondOutput");
+    secondOutputUrl_ = new QLineEdit(this);
+    secondOutputUrl_->setObjectName("secondOutputUrl");
+    secondOutputUrl_->setPlaceholderText("rtmps://server.example/live");
+    secondOutputUrl_->setAccessibleName(studioText("Second RTMP URL"));
+    secondOutputKey_ = new QLineEdit(this);
+    secondOutputKey_->setObjectName("secondOutputKey");
+    secondOutputKey_->setAccessibleName(studioText("Second stream key"));
+    secondOutputKey_->setEchoMode(QLineEdit::Password);
+    uploadEstimate_ = new QLabel(this);
+    uploadEstimate_->setWordWrap(true);
+    outputForm_->addRow(secondOutputCheck_);
+    outputForm_->addRow(studioText("Second URL"),secondOutputUrl_);
+    outputForm_->addRow(studioText("Second stream key"),secondOutputKey_);
+    outputForm_->addRow(uploadEstimate_);
+    connect(secondOutputCheck_,&QCheckBox::toggled,this,&MainWindow::updateOutputControls);
+    auto *uploadTimer = new QTimer(uploadEstimate_);
+    connect(uploadTimer,&QTimer::timeout,this,[this] {
+        if (!uploadEstimate_->isVisible()) return;
+        uploadEstimate_->setText(studioText("One H.264 encode. Allow at least %1 Mbps upload plus headroom. Second destination lasts for this session. Manage live outputs in Studio → Destinations.")
+            .arg(2.0*(selectedBitrateKbps()+aacBitrateSpin_->value())/1000,0,'f',1));
+    });
+    uploadTimer->start(400);
     outputStreamIdInput_ = new QLineEdit(this);
     outputStreamIdInput_->setObjectName("outputStreamIdInput");
     outputStreamIdInput_->setPlaceholderText("Optional, supplied by the receiver");
@@ -3339,6 +3409,10 @@ void MainWindow::onGoLiveClicked() {
         }
 
         versus::app::StartOptions options = buildStartOptionsFromUi();
+        if (options.output.protocol == output::Protocol::Rtmp && secondOutputCheck_->isChecked() && options.output.secondUrl.empty()) {
+            updateStatus("Enter a second RTMP URL or uncheck the second destination.", "error");
+            return;
+        }
         const auto outputError = output::validateConfig(options.output);
         if (!outputError.empty()) { updateStatus(QString::fromStdString(outputError), "error"); return; }
 
@@ -3850,6 +3924,10 @@ output::Config MainWindow::outputConfigFromUi() const {
     const auto secret = outputSecretInput_->text().toStdString();
     if (config.protocol == output::Protocol::Whip) config.bearerToken = secret;
     if (config.protocol == output::Protocol::Rtmp) config.streamKey = secret;
+    if (config.protocol == output::Protocol::Rtmp && secondOutputCheck_->isChecked()) {
+        config.secondUrl = secondOutputUrl_->text().trimmed().toStdString();
+        config.secondKey = secondOutputKey_->text().toStdString();
+    }
     if (config.protocol == output::Protocol::Srt) config.passphrase = secret;
     config.streamId = outputStreamIdInput_->text().toStdString();
     config.latencyMs = outputLatencySpin_->value();
@@ -3874,6 +3952,8 @@ void MainWindow::switchOutputProtocol() {
         outputProfiles_.insert(previousOutput_, old);
     }
     previousOutput_ = outputSelect_->currentData().toString();
+    secondOutputCheck_->setChecked(false);
+    secondOutputUrl_->clear(); secondOutputKey_->clear();
     auto config = outputProfiles_.value(previousOutput_);
     if (previousOutput_ == "file" && !outputProfiles_.contains("file")) {
         // Match the Studio recorder: local recordings do not inherit the streaming AAC default.
@@ -3915,6 +3995,9 @@ void MainWindow::updateOutputControls() {
         ? "WHIP uses the ICE servers advertised by its endpoint. Relay Only requires an advertised TURN server."
         : "Auto allows host, STUN/direct, and TURN relay candidates. ICE selects the working path automatically.");
     setFormRowVisible(outputForm_, outputStreamIdInput_, srt);
+    setFormRowVisible(outputForm_,secondOutputCheck_,protocol=="rtmp");
+    for (QWidget *field : std::initializer_list<QWidget*>{secondOutputUrl_,secondOutputKey_,uploadEstimate_})
+        setFormRowVisible(outputForm_,field,protocol=="rtmp" && secondOutputCheck_->isChecked());
     setFormRowVisible(outputForm_, outputLatencySpin_, srt || protocol == "rist");
     const QString latencyLabel = protocol == "rist" ? "RIST recovery buffer" : "SRT latency";
     if (auto *label = qobject_cast<QLabel*>(outputForm_->labelForField(outputLatencySpin_))) label->setText(latencyLabel);
@@ -4362,7 +4445,7 @@ void MainWindow::syncMixerCaptureControls() {
 
 void MainWindow::setConfigControlsEnabled(bool enabled) {
     configControlsEnabled_ = enabled;
-    for (QWidget *field : std::initializer_list<QWidget *>{outputSelect_, outputUrlInput_, outputSecretInput_,
+    for (QWidget *field : std::initializer_list<QWidget *>{outputSelect_, outputUrlInput_, outputSecretInput_, secondOutputCheck_, secondOutputUrl_, secondOutputKey_,
             outputSecretRevealButton_, outputStreamIdInput_, outputLatencySpin_, outputSrtMode_, aacBitrateSpin_, outputWhipPlayoutSpin_, outputWhipHistorySpin_, outputWhipRedCheck_})
         if (field) field->setEnabled(enabled);
     if (!enabled && outputSecretRevealButton_) outputSecretRevealButton_->setChecked(false);

@@ -75,6 +75,7 @@
       if (['capture', 'practice'].includes(cfg.role) && args[0]?.message) {
         const source=args[0].message;
         const message=Object.fromEntries(['chatname','chatmessage','hasDonation','membership','textonly','type','reply','initial','event'].filter(k => k in source).map(k => [k,source[k]]));
+        if(source.mod===true)message.mod=true;
         // A short emote message can contain many kilobytes of image markup.
         // Compact rich bodies before the bounded native pipe; keep the visible
         // text limit unchanged. Template content is inert, including its images.

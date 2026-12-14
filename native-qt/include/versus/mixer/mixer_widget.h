@@ -26,6 +26,7 @@ public:
     void setWorkspaceLayout(const QString &layout);
 signals:
     void outputRequested();
+    void encoderCheckRequested();
     void toggleOutputRequested();
     void recordRequested();
 private:

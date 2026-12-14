@@ -174,6 +174,9 @@ class MainWindow : public QMainWindow {
     QLabel *outputHelp_ = nullptr;
     QLabel *outputSecretLabel_ = nullptr;
     QLineEdit *outputUrlInput_ = nullptr;
+    QLineEdit *secondOutputUrl_ = nullptr, *secondOutputKey_ = nullptr;
+    QCheckBox *secondOutputCheck_ = nullptr;
+    QLabel *uploadEstimate_ = nullptr;
     QLineEdit *outputSecretInput_ = nullptr;
     QPushButton *outputSecretRevealButton_ = nullptr;
     QLineEdit *outputStreamIdInput_ = nullptr;

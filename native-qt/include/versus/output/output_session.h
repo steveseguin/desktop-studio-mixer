@@ -28,6 +28,8 @@ struct Config {
     int whipHistoryMs = 1500;
     int whipPlayoutMs = 500;
     bool whipAudioRed = true;
+    // Session-only, compatible RTMP destinations share the video encoder.
+    std::string secondUrl, secondKey;
 };
 
 // Errors and destination labels never include URL paths, query strings or keys.
@@ -46,7 +48,14 @@ struct MediaConfig {
 };
 
 enum class State { Stopped, Connecting, Live, Reconnecting, Error };
+struct DestinationStatus {
+    std::string label, message;
+    State state;
+    bool enabled;
+    uint64_t reconnects, videoPackets, audioPackets;
+};
 struct Status {
+    std::vector<DestinationStatus> destinations;
     State state = State::Stopped;
     std::string message;
     uint64_t reconnects = 0, videoPackets = 0, audioPackets = 0;
@@ -60,8 +69,8 @@ struct Status {
     uint64_t retransmitted = 0, repairMisses = 0;
 };
 
-// One destination per capture session. Network and muxer work run on an owned
-// worker; capture callbacks only append to a bounded queue.
+// Each destination owns a worker and bounded queue. A pair shares immutable
+// packet bytes but has independent transport, muxer and retry state.
 class Session {
   public:
     Session(Config config, MediaConfig media, std::function<void()> requestKeyframe);
@@ -77,8 +86,10 @@ class Session {
     bool sendOpus(const webrtc::EncodedAudioPacket &packet);
     bool sendPcm(const std::vector<float> &stereo48k, int64_t pts, int track = 0);
     Status status() const;
+    bool setDestinationEnabled(int index, bool enabled);
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::unique_ptr<Session> second_;
 };
 } // namespace versus::output
