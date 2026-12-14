@@ -2,6 +2,7 @@
 #include "versus/mixer/browser_source.h"
 #include "versus/mixer/audio_monitor.h"
 #include "versus/mixer/program_recorder.h"
+#include "replay_buffer.h"
 #include "versus/mixer/isolated_source.h"
 #include "versus/mixer/gpu_compositor.h"
 #include "versus/mixer/local_outputs.h"
@@ -55,6 +56,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QTabBar>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -163,6 +167,8 @@ struct Source {
     int appliedDelayMs = -1;
     audio::AudioResamplerState resampler;
     std::atomic<float> gain{1}, peak{0};
+    std::atomic<int> voiceRole{0};
+    float ride=1.f; // audio thread only
     std::atomic<bool> noiseSuppression{false}, noiseGate{false}, compression{false};
     AudioProcessor processor;
     std::atomic<int> inputChannels{2}, receivedChannels{0};
@@ -224,6 +230,8 @@ struct Source {
 
 class Canvas : public QWidget {
 public:
+    QListWidget *dragSource=nullptr;
+    std::function<bool(QString,QPointF)> dropped;
     QImage image;
     bool safeArea = false;
     QRectF selection;
@@ -247,6 +255,22 @@ public:
         return {(point.x() - view.x()) / view.width(), (point.y() - view.y()) / view.height()};
     }
 protected:
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if(dragSource && event->source()==dragSource && dragSource->currentItem() && dropped) {
+            event->setDropAction(Qt::CopyAction);event->accept();
+        }
+    }
+    void dragMoveEvent(QDragMoveEvent *event) override {
+        if(dragSource && event->source()==dragSource && viewport().contains(event->position())){
+            event->setDropAction(Qt::CopyAction);event->accept();
+        } else event->ignore();
+    }
+    void dropEvent(QDropEvent *event) override {
+        if(dragSource && event->source()==dragSource && dragSource->currentItem() && viewport().contains(event->position()) && dropped &&
+           dropped(dragSource->currentItem()->data(Qt::UserRole).toString(),relative(event->position()))) {
+            event->setDropAction(Qt::CopyAction);event->accept();
+        }
+    }
     void paintEvent(QPaintEvent*) override {
         Profile::Scope profile(Profile::CanvasPaint);
         QPainter painter(this);
@@ -306,6 +330,15 @@ struct MixerWidget::Impl {
     int Width = 1280, Height = 720, canvasFps = 30;
     std::chrono::steady_clock::time_point nextRender{};
     ProgramRecorder recorder;
+    ProgramRecorder memoryRecorder;
+    std::shared_ptr<ReplayBuffer> replay;
+    QFutureWatcher<QString> clipWriter;
+    bool replayArmed=false, replayShared=false, clipPending=false;
+    int replayLength=30;
+    QString clipFolder=QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    QString lastClip,clipStatus,recordMode="auto";
+    QPushButton *replayButton=nullptr,*saveClipButton=nullptr,*healthButton=nullptr;
+    QComboBox *recordEncoder=nullptr;
     QElapsedTimer recordClock, liveClock;
     QStringList lastAudioNames;
     QString lastOutputError;
@@ -378,6 +411,11 @@ struct MixerWidget::Impl {
     std::array<CompositionCache, 3> compositions;
     QString programRenderer = "pending", compositorError;
     QListWidget *sceneList = nullptr, *sourceList = nullptr;
+    QComboBox *workspaceChoice=nullptr;
+    QTabBar *inspectorTabs=nullptr;
+    QList<QPushButton*> occasional,extras,quickActions;
+    StudioActionLayout *actions=nullptr;
+    QElapsedTimer thumbClock;
     Canvas *previewView = nullptr, *programView = nullptr;
     QPointer<Canvas> outputView;
     QWidget *programPanel = nullptr;
@@ -411,6 +449,8 @@ struct MixerWidget::Impl {
     QSlider *opacity = nullptr;
     std::atomic<bool> running{true};
     std::atomic<float> masterGain{1}, masterPeak{0};
+    std::atomic<bool> levelVoices{false}, duckBed{false};
+    std::atomic<float> bedGain{1};
     std::thread audioThread;
     QString projectPath;
     QHash<QString,qint64> backupTimes;
@@ -468,6 +508,8 @@ struct MixerWidget::Impl {
         videoTimer.stop(); saveTimer.stop(); save(projectPath);
         if (audioThread.joinable()) audioThread.join();
         recorder.stop();
+        memoryRecorder.stop();
+        clipWriter.waitForFinished();
         for (const auto &iso : recordingPlan.load()->isos) iso.recorder->stop();
         finishRecordingRecovery();
         for (const auto &item : sources) { if (auto output = item->guestReturn.exchange({})) QThreadPool::globalInstance()->start([output] { output->stop(); }); stopSource(item); }
@@ -592,7 +634,7 @@ struct MixerWidget::Impl {
         // Publish the immutable mapping before audio begins. Missing/removed
         // sources retain a silent track instead of changing track identity.
         recordingPlan.store(plan);
-        if (!recorder.start(path,Width,Height,canvasFps,names)) {
+        if (!recorder.start(path,Width,Height,canvasFps,names,recordMode)) {
             auto added=paths;for (const auto &old:previousRecovery) added.removeAll(old);
             recordingRecovery.finished(added);return recorder.status();
         }
@@ -704,9 +746,144 @@ struct MixerWidget::Impl {
         update();dialog.resize(550,460);dialog.exec();
         if(playback.state()!=QProcess::NotRunning){playback.kill();playback.waitForFinished(2000);}
     }
+    void armReplay(bool enabled) {
+        replayArmed=enabled;
+        recorder.tap({});
+        memoryRecorder.requestStop();
+        replay.reset();
+        if(enabled)clipStatus.clear();
+        refreshReplay();
+    }
+    void refreshReplay() {
+        // A new encoder has a new timeline and codec header. Never concatenate
+        // packets from different generations when recording starts or stops.
+        if(replayArmed && replay && replayShared!=recorder.active()) {
+            recorder.tap({});
+            memoryRecorder.requestStop();
+            replay.reset();
+        }
+        if(replayArmed && !replay && !memoryRecorder.busy()) {
+            replay=std::make_shared<ReplayBuffer>(QSize(Width,Height),canvasFps,replayLength);
+            replayShared=recorder.active();
+            if(replayShared)recorder.tap(replay);
+            else memoryRecorder.start({},Width,Height,canvasFps,{},recordMode,replay);
+        }
+        if(replayArmed && replay && !replayShared && !memoryRecorder.busy()) {
+            clipStatus=studioText("Replay stopped. ")+memoryRecorder.status();
+            message(clipStatus);
+            replay.reset();replayArmed=false;
+        }
+        const auto seconds=replay ? replay->seconds():0;
+        replayButton->setText(replayArmed?studioText("Replay · %1s").arg(seconds):studioText("Replay"));
+        replayButton->setChecked(replayArmed);
+        saveClipButton->setVisible(replayArmed);
+        saveClipButton->setEnabled(seconds>0 && !clipPending);
+        recordEncoder->setEnabled(!recordingBusy() && !replayArmed);
+    }
+    QString saveClip(QString path={}) {
+        if(!replayArmed || !replay || !replay->seconds())return studioText("Enable Replay and wait for video first.");
+        if(clipPending)return studioText("Finish saving the previous clip first.");
+        if(path.isEmpty())path=QDir(clipFolder).filePath("Studio clip "+QDateTime::currentDateTime().toString("yyyyMMdd-hhmmss")+"-"+newId().left(6)+".mkv");
+        const QFileInfo file(path);
+        if(!file.isAbsolute() || file.suffix().toLower()!="mkv" || !file.dir().exists() || file.exists())
+            return studioText("Choose a new MKV in an existing folder.");
+        const auto end=replay->endTime();
+        clipStatus=studioText("Saving replay…");
+        message(clipStatus);
+        // Keep the request exclusive until the UI has processed completion,
+        // including the interval after the worker exits but before its signal.
+        clipPending=true;
+        clipWriter.setProperty("path",path);
+        clipWriter.setFuture(QtConcurrent::run([buffer=replay,path,end]{return buffer->save(path,end);}));
+        return {};
+    }
+    void showReplay() {
+        QDialog dialog(q);dialog.setWindowTitle(studioText("Instant replay"));
+        auto *box=new QVBoxLayout(&dialog);
+        note(box,studioText("Capture recent Program video and sound in memory. Save clip writes an MKV from the nearest preceding keyframe. No clip goes on air automatically."));
+        auto *length=new QComboBox;length->setObjectName("replayLength");
+        for(int n:{15,30,60})length->addItem(studioText("Last %1 seconds").arg(n),n);
+        length->setCurrentIndex(length->findData(replayLength));length->setEnabled(!replayArmed);box->addWidget(length);
+        note(box,studioText("Up to 192 MiB of buffered media. Recording and replay share one encoder. Starting or stopping recording resets the replay history."));
+        auto *folder=note(box,QDir::toNativeSeparators(clipFolder));
+        auto *choose=button("Choose clip folder","clipFolder",box,&dialog);
+        QObject::connect(choose,&QPushButton::clicked,&dialog,[&]{
+            const auto path=QFileDialog::getExistingDirectory(&dialog,studioText("Clip folder"),clipFolder);
+            if(!path.isEmpty()){clipFolder=path;folder->setText(QDir::toNativeSeparators(path));}
+        });
+        auto *state=note(box,{});
+        auto *row=new QHBoxLayout;box->addLayout(row);
+        auto *toggle=button(replayArmed?"Stop replay":"Start replay","armReplay",row,&dialog);
+        auto *save=button("Save clip","clipNow",row,&dialog);
+        auto *open=button("Last clip","lastClip",row,&dialog);
+        QTimer timer;
+        const auto update=[&]{
+            save->setEnabled(replay && replay->seconds()>0 && !clipPending);
+            open->setEnabled(!lastClip.isEmpty());
+            toggle->setText(studioText(replayArmed?"Stop replay":"Start replay"));
+            state->setText((replayArmed?studioText("Buffered %1s · ").arg(replay?replay->seconds():0)+(replayShared?recorder.encoder():memoryRecorder.encoder()):studioText("Replay off"))+"\n"+clipStatus);
+        };
+        QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(250);update();
+        QObject::connect(toggle,&QPushButton::clicked,&dialog,[&]{
+            if(!replayArmed && !chatPanel->confirmPracticeOutput())return;
+            replayLength=length->currentData().toInt();
+            armReplay(!replayArmed);dialog.accept();
+        });
+        QObject::connect(save,&QPushButton::clicked,&dialog,[&]{const auto error=saveClip();if(!error.isEmpty())clipStatus=error;});
+        QObject::connect(open,&QPushButton::clicked,&dialog,[&]{QDesktopServices::openUrl(QUrl::fromLocalFile(lastClip));});
+        auto *close=new QDialogButtonBox(QDialogButtonBox::Close);box->addWidget(close);
+        QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        dialog.resize(480,320);dialog.exec();
+    }
+    void showHealth() {
+        QDialog dialog(q);dialog.setWindowTitle(studioText("Stream health"));
+        auto *box=new QVBoxLayout(&dialog);
+        auto *heading=note(box,{});heading->setStyleSheet("font-size:18px;font-weight:600");
+        auto *stats=note(box,{});stats->setObjectName("healthStats");
+        auto *feeds=note(box,{});
+        auto *local=note(box,{});
+        auto *sourcesInfo=note(box,{});
+        auto *manage=button("Manage destinations","healthDestinations",box,&dialog);
+        QObject::connect(manage,&QPushButton::clicked,&dialog,[this]{showDestinations();});
+        QTimer timer;
+        const auto update=[&] {
+            const auto out=core->getOutputStatus();
+            const auto metrics=core->getStreamMetrics();
+            const bool active=core->isLive();
+            heading->setText(active ? q->property("destination").toString()+"   "+elapsedLabel(liveClock) : studioText("Off air"));
+            stats->setText(active ? QString("%1 × %2   ·   %3 fps   ·   %4 kbps video\n%5   ·   %6 dropped   ·   %7 encode failures")
+               .arg(Width).arg(Height).arg(metrics.frameRate,0,'f',1).arg(qRound(metrics.videoBitrateKbps))
+               .arg(QString::fromStdString(core->getVideoEncoderName())).arg(metrics.videoFramesDropped).arg(metrics.videoEncodeFailures)
+               : studioText("Program · %1 × %2 at %3 fps").arg(Width).arg(Height).arg(canvasFps));
+            QStringList lines;
+            if(active) {
+                lines<<QString::fromStdString(out.message);
+                lines<<studioText("Queued %1 KB · Reconnects %2").arg(out.queuedBytes/1024).arg(out.reconnects);
+                for(const auto &d:out.destinations)lines<<QString::fromStdString(d.message);
+                const auto why=QString::fromStdString(core->getVideoEncoderFallbackReason());
+                if(!why.isEmpty())lines<<why;
+            } else if(!lastOutputError.isEmpty())lines<<lastOutputError;
+            manage->setVisible(out.destinations.size()==2);
+            feeds->setText(lines.join("\n"));
+            const auto recordingInfo=recordingBusy()?recordingStatus->text()+"\n"+recorder.encoder()+
+                studioText(" · %1 dropped · %2 repeated").arg(recorder.dropped()).arg(recorder.repeated()):studioText("Recording off");
+            local->setText(recordingInfo+"\n"+
+                (replayArmed?studioText("Replay · %1s ready").arg(replay?replay->seconds():0):studioText("Replay off"))+"   "+clipStatus);
+            lines.clear();
+            for(const auto &s:sources)if(!s->error.isEmpty() || s->starting)lines<<s->name+" · "+(s->starting?studioText("Starting"):s->error.left(90));
+            const auto chat=chatPanel->state();
+            lines<<studioText("Chat · %1 comments · %2 waiting").arg(chat["count"].toInt()).arg(chat["pending_comments"].toInt());
+            sourcesInfo->setText(lines.mid(0,6).join("\n"));
+        };
+        QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(500);update();
+        box->addStretch(1);
+        auto *close=new QDialogButtonBox(QDialogButtonBox::Close);box->addWidget(close);
+        QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        dialog.resize(520,340);dialog.exec();
+    }
     void compareEncoders() {
-        if (core->isLive() || q->property("outputBusy").toBool() || recordingBusy()) {
-            message(studioText("Stop streaming and recording before comparing encoders."));return;
+        if (core->isLive() || q->property("outputBusy").toBool() || recordingBusy() || replayArmed) {
+            message(studioText("Stop streaming, recording and replay before comparing encoders."));return;
         }
         emit q->encoderCheckRequested();
     }
@@ -832,6 +1009,7 @@ struct MixerWidget::Impl {
     QStringList hotkeyNames() const {
         QStringList names{"Private break", "Mute microphones", "Take / Cut", "Hold private talkback"};
         for (int n=1; n<=9; ++n) names << QString("Scene %1 (Preview in Studio mode)").arg(n);
+        names<<"Save replay clip"<<"Hide comment"<<"Preview next saved comment"<<"Show selected comment";
         return names;
     }
     void configureHotkeys(bool dialog) {
@@ -839,11 +1017,14 @@ struct MixerWidget::Impl {
         if (hotkeyKeys.isEmpty()) {
             hotkeyKeys = {"Ctrl+Alt+B", "Ctrl+Alt+M", "Ctrl+Alt+Return", "Ctrl+Alt+T"};
             for (int n=1; n<=9; ++n) hotkeyKeys << QString("Ctrl+Alt+%1").arg(n);
+            hotkeyKeys<<"Ctrl+Alt+R"<<"Ctrl+Alt+H"<<"Ctrl+Alt+N"<<"Ctrl+Alt+S";
             if (qApp->property("studioShow").toString().isEmpty()) {
                 QSettings settings(QSettings::defaultFormat(),QSettings::UserScope,"VDO.Ninja","Video Mixer");
                 hotkeysEnabled = settings.value("mixer/globalHotkeys", false).toBool();
                 const auto saved = settings.value("mixer/globalHotkeyKeys").toStringList();
-                if (saved.size() == hotkeyKeys.size()) hotkeyKeys = saved;
+                if(saved.size()==13 || saved.size()==hotkeyKeys.size()) {
+                    for(int n=0;n<hotkeyKeys.size();++n)hotkeyKeys[n]=saved.value(n);
+                }
             }
         }
         auto apply = [this, names]() {
@@ -855,6 +1036,10 @@ struct MixerWidget::Impl {
                     if (n == 0) breakButton->toggle();
                     else if (n == 1) microphonesButton->toggle();
                     else if (n == 2) { if (studioMode) takeScene(false); }
+                    else if(n==13){const auto error=saveClip();if(!error.isEmpty())message(error);}
+                    else if(n==14)chatPanel->hideComment();
+                    else if(n==15)chatPanel->nextSaved();
+                    else if(n==16)chatPanel->command({{"command","chat.show"}});
                     else if (n-4 < int(scenes.size())) sceneList->setCurrentRow(n-4);
                 });
                 if (!error.isEmpty()) errors << names[n]+": "+error;
@@ -865,7 +1050,11 @@ struct MixerWidget::Impl {
         };
         if (!dialog) { const auto error = apply(); if (!error.isEmpty()) message("Global hotkeys disabled: "+error); return; }
         QDialog window(q); window.setWindowTitle(studioText("Global hotkeys"));
-        auto *form = new QFormLayout(&window);
+        auto *outer=new QVBoxLayout(&window);
+        auto *list=new QScrollArea(&window);list->setWidgetResizable(true);
+        auto *content=new QWidget;auto *form = new QFormLayout(content);
+        list->setWidget(content);outer->addWidget(list);window.resize(540,480);
+        note(outer,studioText("Stream Deck · Add System → Hotkey and enter a shortcut above. Enable global shortcuts for use outside Studio."));
         QCheckBox enabled(studioText("Enable shortcuts while other applications have focus")); enabled.setObjectName("globalHotkeysEnabled"); enabled.setChecked(hotkeysEnabled); form->addRow(&enabled);
         std::vector<QKeySequenceEdit*> editors;
         for (int n=0; n<names.size(); ++n) {
@@ -873,8 +1062,8 @@ struct MixerWidget::Impl {
             edit->setMaximumSequenceLength(1); edit->setObjectName(QString("globalHotkey_%1").arg(n)); edit->setAccessibleName(names[n]);
             form->addRow(names[n], edit); editors.push_back(edit);
         }
-        QLabel feedback; feedback.setWordWrap(true); form->addRow(&feedback);
-        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel); form->addRow(&buttons);
+        QLabel feedback; feedback.setWordWrap(true); outer->addWidget(&feedback);
+        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel); outer->addWidget(&buttons);
         QObject::connect(&buttons, &QDialogButtonBox::rejected, &window, &QDialog::reject);
         QObject::connect(&buttons, &QDialogButtonBox::accepted, &window, [&] {
             hotkeysEnabled = enabled.isChecked();
@@ -892,7 +1081,7 @@ struct MixerWidget::Impl {
     }
 
     void buildUi() {
-        q->setMinimumSize(900, 550);
+        q->setMinimumSize(720, 390);
         q->setStyleSheet("QPushButton, QToolButton#exportShow { background:#192b3d; color:#eaf4ff; border:1px solid #304358; border-radius:5px; padding:6px 8px; }"
             "QToolButton#exportShow { padding-right:20px; font-weight:700; } QToolButton#exportShow::menu-button { width:16px; border-left:1px solid #304358; }"
             "QPushButton:hover, QToolButton#exportShow:hover { background:#253c52; } QPushButton:focus, QToolButton:focus { border:1px solid #9fd2f7; }"
@@ -903,11 +1092,11 @@ struct MixerWidget::Impl {
             "QFrame#studioCommandBar { background:#101c2a; border:1px solid #283c50; border-radius:7px; }"
             "QListWidget::indicator { width:14px; height:14px; border:1px solid #647b91; border-radius:3px; }"
             "QListWidget::indicator:checked { background:#00c2ff; } QListWidget::indicator:unchecked { background:#101b27; }");
-        auto *workspace = new QVBoxLayout(q);workspace->setContentsMargins(10,8,10,8);workspace->setSpacing(8);
+        auto *workspace = new QVBoxLayout(q);workspace->setContentsMargins(7,5,7,5);workspace->setSpacing(5);
         auto *commandBar=new QFrame(q);commandBar->setObjectName("studioCommandBar");commandBar->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto *commandLayout=new QVBoxLayout(commandBar);commandLayout->setContentsMargins(10,6,10,6);commandLayout->setSpacing(6);workspace->addWidget(commandBar);
         auto *split = new QSplitter(Qt::Horizontal,q); workspace->addWidget(split,1);
         auto *studio = new QWidget(split);
-        auto *root = new QVBoxLayout(studio); root->setContentsMargins(2,2,8,0);root->setSpacing(8);
+        auto *root = new QVBoxLayout(studio); root->setContentsMargins(2,2,5,0);root->setSpacing(4);
         studioLayout = root;
         nativeChatDock = new QDockWidget(studioText("Chat"),split);
         nativeChatDock->setFeatures(QDockWidget::DockWidgetClosable);
@@ -919,7 +1108,7 @@ struct MixerWidget::Impl {
         chatPanel->advanced = [this]{addChat();};
         chatPanel->lite = [this]{setupLite();};
         chatPanel->changed = [this]{changed();};
-        chatPanel->outputActive = [this]{return core->isLive()||recordingBusy()||(spoutOutput&&spoutOutput->isChecked())||(virtualCamera&&virtualCamera->isChecked());};
+        chatPanel->outputActive = [this]{return core->isLive()||recordingBusy()||replayArmed||(spoutOutput&&spoutOutput->isChecked())||(virtualCamera&&virtualCamera->isChecked());};
         auto *toolbar = new QHBoxLayout;
         auto *setup = button("Setup", "studioSetup", toolbar, q);
         buttonIcon(setup,StudioIcon::Settings,"#87dbcc");
@@ -931,6 +1120,12 @@ struct MixerWidget::Impl {
         auto *invite = button("Invite guest", "inviteGuest", toolbar, q);
         auto *wireless = button("Wireless camera", "inviteCamera", toolbar, q);
         auto *chat = button("Chat", "socialChat", toolbar, q);chat->setCheckable(true);chat->setChecked(true);
+        QObject::connect(&chatPanel->engine,&ChatEngine::supportReceived,q,[this,chat]{
+            if(nativeChatDock->isHidden()){chat->setProperty("newSupport",true);chat->setToolTip(studioText("New support event. Open Chat to review privately."));}
+        });
+        QObject::connect(chat,&QPushButton::toggled,q,[chat](bool visible){
+            if(visible){chat->setProperty("newSupport",false);chat->setToolTip(studioText("Chat"));}
+        });
         auto *talk = button("Guest talkback", "guestTalkback", toolbar, q);
         talkbackButton = talk;
         auto *output = button("Output settings", "mixerOutput", toolbar, q);
@@ -942,7 +1137,12 @@ struct MixerWidget::Impl {
             // Feeding that temporary visibility back into toggled() would close chat.
             const QSignalBlocker block(chat);chat->setChecked(!nativeChatDock->isHidden());
         });
-        QObject::connect(&chatPanel->engine,&ChatEngine::updated,chat,[this,chat]{const int count=chatPanel->engine.model.rowCount()+chatPanel->engine.model.pendingCount();chat->setText(nativeChatDock->isVisible()||!count?studioText("Chat"):studioText("Chat")+" ("+QString::number(count)+")");});
+        QObject::connect(&chatPanel->engine,&ChatEngine::updated,chat,[this,chat]{
+            const int count=chatPanel->engine.model.rowCount()+chatPanel->engine.model.pendingCount();
+            const auto label=chat->property("newSupport").toBool() && count ? studioText("Chat · Thanks") :
+                nativeChatDock->isVisible()||!count?studioText("Chat"):studioText("Chat")+" ("+QString::number(count)+")";
+            if(chat->text()!=label)chat->setText(label);
+        });
         talk->setText(studioText("Private talkback")); talk->setCheckable(true);
         talk->setToolTip(studioText("While enabled, microphone inputs go only to guests and are removed from Program. Add your microphone as a source first."));
         QObject::connect(talk, &QPushButton::toggled, q, [this](bool enabled) {
@@ -994,6 +1194,12 @@ struct MixerWidget::Impl {
         auto *videoSettings=button("Video", "studioVideoSettings",outputBar,q);videoSettings->setAccessibleName(studioText("Video settings"));
         auto *videoOptions=new QDialog(q);videoOptions->setWindowTitle(studioText("Video settings"));auto *videoForm=new QFormLayout(videoOptions);videoForm->setContentsMargins(16,16,16,16);videoForm->addRow(studioText("Canvas"),canvasFormat);
         QObject::connect(videoSettings,&QPushButton::clicked,videoOptions,[videoOptions]{videoOptions->exec();});
+        recordEncoder=new QComboBox(videoOptions);recordEncoder->setObjectName("programEncoder");
+        recordEncoder->addItem(studioText("Auto"),"auto");
+        recordEncoder->addItem("NVIDIA NVENC","nvenc");recordEncoder->addItem("Intel Quick Sync","qsv");
+        recordEncoder->addItem("AMD AMF","amf");recordEncoder->addItem(studioText("Software"),"software");
+        videoForm->addRow(studioText("Program recording and replay"),recordEncoder);
+        QObject::connect(recordEncoder,&QComboBox::currentIndexChanged,q,[this]{recordMode=recordEncoder->currentData().toString();});
         auto *localBar = new QHBoxLayout;
         outputBar->removeWidget(hotkeys); outputBar->removeWidget(recordingFiles);
         spoutOutput = new QCheckBox(studioText("Spout output"), q); spoutOutput->setObjectName("spoutOutput"); localBar->addWidget(spoutOutput);
@@ -1006,9 +1212,25 @@ struct MixerWidget::Impl {
         while(auto *entry=localBar->takeAt(0)){if(auto *widget=entry->widget())localLayout->addWidget(widget);delete entry;}delete localBar;
         auto *localClose=new QDialogButtonBox(QDialogButtonBox::Close,localOptions);localLayout->addWidget(localClose);QObject::connect(localClose,&QDialogButtonBox::rejected,localOptions,&QDialog::reject);
         toolsMenu->addAction(studioText("Compare encoders..."),q,[this]{compareEncoders();});
+        toolsMenu->addAction(studioText("Voice and music..."),q,[this]{voiceTools();});
         toolsMenu->addAction(studioText("Local outputs..."),localOptions,[localOptions]{localOptions->exec();});
         recordingMenu->setTitle(studioText("Recordings"));toolsMenu->addMenu(recordingMenu);recordingFiles->hide();
         toolsMenu->addAction(studioText("Hotkeys..."),hotkeys,&QPushButton::click);hotkeys->hide();
+        replayButton=button("Replay","studioReplay",toolbar,q);replayButton->setCheckable(true);
+        saveClipButton=button("Save clip","studioSaveClip",toolbar,q);saveClipButton->hide();
+        healthButton=button("Health","studioHealth",toolbar,q);
+        QObject::connect(healthButton,&QPushButton::clicked,q,[this]{showHealth();});
+        QObject::connect(replayButton,&QPushButton::clicked,q,[this]{replayButton->setChecked(replayArmed);showReplay();});
+        QObject::connect(saveClipButton,&QPushButton::clicked,q,[this]{const auto error=saveClip();if(!error.isEmpty())message(error);});
+        QObject::connect(&clipWriter,&QFutureWatcher<QString>::finished,q,[this]{
+            clipPending=false;
+            clipStatus=clipWriter.result();
+            if(clipStatus.isEmpty()){lastClip=clipWriter.property("path").toString();clipStatus=studioText("Clip saved · ")+QFileInfo(lastClip).fileName();}
+            message(clipStatus);
+        });
+        toolsMenu->addSeparator();
+        for(auto *b:{videoSettings,output,invite,wireless,talk,healthButton,replayButton})
+            toolsMenu->addAction(b->text(),b,&QPushButton::click);
         buttonIcon(invite,StudioIcon::Guest,"#c9b0ff");buttonIcon(wireless,StudioIcon::Camera,"#87dbcc");buttonIcon(chat,StudioIcon::Chat,"#8bc7f1");buttonIcon(talk,StudioIcon::Mic,"#edc378");buttonIcon(output,StudioIcon::Settings);
         buttonIcon(startOutput,StudioIcon::Live,"#bcefff");buttonIcon(recordOutput,StudioIcon::Record,"#ff8a9c");buttonIcon(breakButton,StudioIcon::Pause,"#edc378");buttonIcon(microphonesButton,StudioIcon::Mic,"#edc378");buttonIcon(videoSettings,StudioIcon::Video,"#87dbcc");buttonIcon(toolsButton,StudioIcon::Tools);
         for(auto *control:{setup,destinations,invite,wireless,chat,talk,output,startOutput,recordOutput,breakButton,microphonesButton,videoSettings,toolsButton})control->setFixedHeight(36);
@@ -1016,9 +1238,19 @@ struct MixerWidget::Impl {
         // the neighboring privacy controls under the operator's pointer.
         const auto recordLabel=recordOutput->text();recordOutput->setText(studioText("Stop recording"));recordOutput->ensurePolished();
         recordOutput->setMinimumWidth(recordOutput->sizeHint().width());recordOutput->setText(recordLabel);
-        auto *actions=new StudioActionLayout;commandLayout->addLayout(actions);
+        actions=new StudioActionLayout;commandLayout->addLayout(actions);
+        workspaceChoice=new QComboBox(commandBar);
+        workspaceChoice->setObjectName("studioWorkspace");workspaceChoice->setAccessibleName(studioText("Workspace"));
+        workspaceChoice->setToolTip(studioText("Choose visible tools. Changing workspace keeps Program and Preview intact."));
+        workspaceChoice->addItem(studioText("Simple"),"simple");workspaceChoice->addItem(studioText("Studio"),"balanced");
+        workspaceChoice->addItem(studioText("Advanced"),"advanced");workspaceChoice->addItem(studioText("Podcast"),"podcast");
+        workspaceChoice->addItem(studioText("Production"),"production");workspaceChoice->setFixedHeight(32);
+        actions->addWidget(workspaceChoice);
+        QObject::connect(workspaceChoice,&QComboBox::activated,q,[this]{q->setWorkspaceLayout(workspaceChoice->currentData().toString());});
+        occasional={invite,output};extras={wireless,talk,videoSettings};
         QPushButton *previousAction=nullptr;
-        for(auto *control:{startOutput,recordOutput,breakButton,microphonesButton,setup,destinations,invite,wireless,chat,talk,output,videoSettings,toolsButton}) {
+        for(auto *control:{startOutput,recordOutput,breakButton,microphonesButton,setup,destinations,invite,wireless,chat,talk,output,videoSettings,replayButton,saveClipButton,healthButton,toolsButton}) {
+            control->setFixedHeight(32);
             toolbar->removeWidget(control);outputBar->removeWidget(control);actions->addWidget(control);
             if(previousAction)QWidget::setTabOrder(previousAction,control);previousAction=control;
         }
@@ -1058,7 +1290,7 @@ struct MixerWidget::Impl {
         QObject::connect(canvasFormat, &QComboBox::currentIndexChanged, q, [this](int index) {
             if (loading || rebuilding) return;
             if (index < 0 || index >= int(CanvasFormats.size())) return;
-            if (core->isLive() || recordingBusy()) { message("Stop streaming and recording before changing the canvas format."); return; }
+            if (core->isLive() || recordingBusy() || replayArmed) { message("Stop streaming, replay and recording before changing the canvas format."); return; }
             const auto &format = CanvasFormats[index];
             Width = format.width; Height = format.height; canvasFps = format.fps;
             compositions = {}; nextRender = {}; videoTimer.setInterval(1000/canvasFps);
@@ -1131,7 +1363,7 @@ struct MixerWidget::Impl {
         exportShow->setAccessibleName(studioText("Save a copy")); exportShow->setPopupMode(QToolButton::MenuButtonPopup); transport->addWidget(exportShow);
         auto *projectMenu = new QMenu(exportShow); exportShow->setMenu(projectMenu);
         projectMenu->addAction(studioText("Save As active show..."),q,[this] {
-            if (recordingBusy()) { message("Stop recording before changing the active show. Use Save a copy while recording."); return; }
+            if (recordingBusy() || replayArmed) { message("Stop recording and replay before changing the active show. You can still save a copy."); return; }
             const auto path = QFileDialog::getSaveFileName(q,"Save As active show",projectPath,"Mixer show (*.mixer.json)");
             if (!path.isEmpty()) saveAs(path.endsWith(".mixer.json",Qt::CaseInsensitive) ? path : path+".mixer.json");
         });
@@ -1171,7 +1403,7 @@ struct MixerWidget::Impl {
             if (!path.isEmpty() && save(path)) message("Show copy saved. Later edits autosave in this workspace; save another copy to update that file.");
         });
         QObject::connect(importShow, &QPushButton::clicked, q, [this] {
-            if (core->isLive() || recordingBusy() || virtualCamera->isChecked() || spoutOutput->isChecked()) { message("Stop streaming, recording and local outputs before opening another show."); return; }
+            if (core->isLive() || recordingBusy() || replayArmed || virtualCamera->isChecked() || spoutOutput->isChecked()) { message("Stop streaming, recording, replay and local outputs before opening another show."); return; }
             const auto path = QFileDialog::getOpenFileName(q, "Open show", {}, "Mixer show (*.mixer.json)");
             if (path.isEmpty()) return;
             auto lease = showFileAccess().reserve(path);
@@ -1196,6 +1428,7 @@ struct MixerWidget::Impl {
                  {"Grid","Grid"},{"Spotlight","Spotlight"},{"Guests && slots...","Slots"}}) {
             auto *action=new QPushButton(studioText(label.toUtf8().constData()),q);
             action->setObjectName("quick"+QString(id).remove(' '));
+            if(id!="Slots")quickActions<<action;
             presets->addWidget(action);
             action->setToolTip(id=="Slots" ? studioText("Assign pictures in this scene and manage guest access.") :
                 studioText("Arrange visible, unlocked pictures. Select a picture first for Solo or Spotlight. Undo restores the previous layout."));
@@ -1254,14 +1487,42 @@ struct MixerWidget::Impl {
         sourceBox = new QGroupBox(studioText("Sources"), panels);
         auto *sourceLayout = new QVBoxLayout(sourceBox);
         sourceList = new QListWidget(sourceBox); sourceList->setObjectName("mixerSources"); sourceLayout->addWidget(sourceList);
+        sourceList->setDragEnabled(true);sourceList->setDragDropMode(QAbstractItemView::DragOnly);
+        sourceList->setDefaultDropAction(Qt::CopyAction);
+        previewView->setAcceptDrops(true);previewView->dragSource=sourceList;
+        previewView->dropped=[this](const QString &id,QPointF pos) {
+            const auto s=source(id);
+            if(!s || !s->hasVideo() || s->kind=="chat" || (!studioMode && !s->admitted)) {
+                message(studioText("Choose a picture. Backstage guests can be placed in Preview."));return false;
+            }
+            auto &layers=preview().layers;
+            auto it=std::find_if(layers.begin(),layers.end(),[&](const Layer &layer){return layer.source==id;});
+            if(it!=layers.end() && it->locked){message(studioText("Unlock this layer to move it."));return false;}
+            if(it==layers.end()) {layers.push_back({id});it=std::prev(layers.end());it->rect={0,0,.4,.4};}
+            if(it->rect==QRectF(0,0,1,1))it->rect={0,0,.4,.4};
+            it->visible=true;
+            it->rect.moveTo(std::clamp(pos.x()-it->rect.width()/2,0.,std::max(0.,1-it->rect.width())),
+                            std::clamp(pos.y()-it->rect.height()/2,0.,std::max(0.,1-it->rect.height())));
+            selectedSource=id;
+            {const QSignalBlocker block(sourceList);if(sourceList->currentItem())sourceList->currentItem()->setCheckState(Qt::Checked);}
+            syncInspector();changed();
+            message(studioMode?studioText("Placed in Preview. Take when ready."):studioText("Picture placed on Program."));
+            return true;
+        };
         sourceList->setTextElideMode(Qt::ElideRight);sourceList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto *sourceButtons = new QHBoxLayout;
         auto *add = button("+ Add source", "addSource", sourceButtons, q);
         auto *remove = button("Remove", "removeSource", sourceButtons, q);
         auto *interact = button("Open / Invite", "interactSource", sourceButtons, q);
-        sourceLayout->insertLayout(0,sourceButtons);
+        sourceLayout->addLayout(sourceButtons);
         auto *editButtons = new QHBoxLayout;
         auto *edit = button("Edit source", "editSource", editButtons, q);
+        editButtons->removeWidget(edit);
+        auto *primaryActions=new QHBoxLayout;
+        sourceButtons->removeWidget(add);primaryActions->addWidget(add);primaryActions->addWidget(edit);
+        sourceLayout->insertLayout(0,primaryActions);
+        sourceLayout->setSpacing(4);
+        sourceList->setMinimumHeight(64);
         auto *reconnect = button("Reconnect", "reconnectSource", editButtons, q);
         cameraSettingsButton = button("Camera settings...", "cameraSettings", editButtons, q);
         cameraSettingsButton->setEnabled(false);
@@ -1482,6 +1743,8 @@ struct MixerWidget::Impl {
         auto *masterSlider = new QSlider(Qt::Horizontal, q); masterSlider->setRange(0, 150); masterSlider->setValue(100);
         masterSlider->setObjectName("masterGain"); master->addWidget(masterSlider);
         audioLayout->addLayout(master);
+        auto *voice=button("Voice and music…","voiceTools",audioLayout,audioBox);
+        QObject::connect(voice,&QPushButton::clicked,q,[this]{voiceTools();});
         masterMeter = new AudioLevelMeter(audioBox); masterMeter->setObjectName("masterAudioMeter");
         masterMeter->setAccessibleName(studioText("Master audio level (dBFS)")); audioLayout->addWidget(masterMeter);
         QObject::connect(masterSlider, &QSlider::valueChanged, q, [this](int value) { masterGain = value/100.0f; changed(); });
@@ -1518,7 +1781,7 @@ struct MixerWidget::Impl {
         // Four-button and four-coordinate rows otherwise force sideways scrolling.
         for(int row=0;row<sourceLayout->count();++row) {
             auto *line=qobject_cast<QHBoxLayout*>(sourceLayout->itemAt(row)->layout());
-            if(!line || line->count()<4)continue;
+            if(!line || (line->count()<4 && line!=sourceButtons && line!=editButtons))continue;
             // Crop labels are longer than X/Y/W/H; keep each label/value pair
             // on its own row so it fits beside chat and the audio mixer.
             const int columns=line==cropRow?2:line->count()>4?4:2;
@@ -1532,7 +1795,7 @@ struct MixerWidget::Impl {
         for (auto *group : {sceneBox, sourceBox, audioBox}) {
             auto *scroll = new QScrollArea(q); scroll->setObjectName(group == sceneBox ? "scenesPanelScroll" : group == sourceBox ? "sourcesPanelScroll" : "audioPanelScroll");
             // Reserve the audio controls' width plus the enclosing scrollbar.
-            scroll->setWidgetResizable(true);scroll->setMinimumSize(group==sceneBox?150:group==audioBox?220:180,185);
+            scroll->setWidgetResizable(true);scroll->setMinimumSize(group==sceneBox?150:group==audioBox?220:180,95);
             scroll->setStyleSheet("QScrollArea { border:1px solid #50667b; background:#101b27; }");
             group->setObjectName(group == sceneBox ? "studioScenesPanel" : group == sourceBox ? "studioSourcesPanel" : "studioAudioPanel");
             const auto accent=group==sceneBox?"#96b8ef":group==sourceBox?"#83dac7":"#edc378";
@@ -1567,13 +1830,74 @@ struct MixerWidget::Impl {
                 QObject::connect(focusList,&QListWidget::currentRowChanged,scroll,[reveal](int){reveal();});
             }
         }
+        inspectorTabs=new QTabBar(q);inspectorTabs->setObjectName("inspectorTabs");
+        inspectorTabs->setAccessibleName(studioText("Studio panels"));inspectorTabs->setExpanding(true);
+        inspectorTabs->setStyleSheet("QTabBar::tab { background:#17293b; color:#d9e9f8; padding:5px 8px; border-bottom:2px solid #304358; } QTabBar::tab:selected { background:#1b4051; color:white; border-bottom:2px solid #71decd; }");
+        for(const char *name:{"Scenes","Sources","Audio mixer"})inspectorTabs->addTab(studioText(name));
+        inspectorTabs->setCurrentIndex(1);inspectorTabs->hide();
+        root->addWidget(inspectorTabs);
+        QObject::connect(inspectorTabs,&QTabBar::currentChanged,q,[this]{fitWorkspace();});
+        panels->setChildrenCollapsible(false);
         panels->setSizes({170,360,260});root->addWidget(panels,4);
         status = new QLabel(studioText("Add cameras, windows, audio, or browser sources to get started."), q);
         status->setObjectName("mixerStatus"); status->setWordWrap(true); status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        status->setMaximumHeight(38);
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         root->addWidget(status);
+        auto *layoutTimer=new QTimer(q);
+        QObject::connect(layoutTimer,&QTimer::timeout,q,[this,last=QString()]()mutable{
+            const auto host=q->parentWidget();
+            const auto key=QString("%1-%2-%3-%4-%5-%6-%7-%8").arg(q->width()).arg(host?host->width():0)
+                .arg(nativeChatDock->isHidden()).arg(replayArmed).arg(privateTalkback || heldTalkback)
+                .arg(replayButton->sizeHint().width()).arg(startOutput->sizeHint().width()).arg(destinations->isHidden());
+            if(key!=last){last=key;fitWorkspace();}
+            updateThumbnails();
+        });
+        layoutTimer->start(175);
     }
 
+    void fitWorkspace() {
+        const auto layout=q->property("workspaceLayout").toString();
+        const auto host=q->parentWidget();
+        const int available=host?std::min(host->width(),q->width()):q->width();
+        const bool simple=layout=="simple",advanced=layout=="advanced" || layout=="production";
+        const bool compact=available<1080;
+        const bool tabs=simple || available-(nativeChatDock->isHidden()?0:325)<800;
+        for(auto *b:occasional)b->setVisible(!simple && !compact);
+        for(auto *b:extras)b->setVisible(advanced && !compact);
+        talkbackButton->setVisible(privateTalkback || heldTalkback || (advanced && !compact));
+        healthButton->setVisible(!simple && !compact);
+        replayButton->setVisible(replayArmed || (!simple && !compact));
+        // Labels change with language, live status and replay. Fold infrequent
+        // commands into Tools before sacrificing a whole row of canvas space.
+        const int room=available-36;
+        for(auto *button : extras + occasional) {
+            if(actions->heightForWidth(room)<=36)break;
+            if(button==talkbackButton && (privateTalkback || heldTalkback))continue;
+            button->hide();
+        }
+        if(actions->heightForWidth(room)>36)healthButton->hide();
+        if(!replayArmed && actions->heightForWidth(room)>36)replayButton->hide();
+        inspectorTabs->setVisible(tabs);
+        for(int n=0;n<panels->count();++n)panels->widget(n)->setVisible(!tabs || n==inspectorTabs->currentIndex());
+        sceneList->setIconSize(compact?QSize(48,28):QSize(72,42));
+        if(auto *mode=q->findChild<QCheckBox*>("studioMode"))mode->setText(studioText(compact?"Preview":"Preview && Take"));
+        takeButton->setText(studioText(compact?"Take":"Take / Cut"));
+        fadeButton->setText(studioText(compact?"Fade":"Fade (400 ms)"));
+        if(auto *safe=q->findChild<QCheckBox*>("safeArea"))safe->setText(studioText(compact?"Guides":"Safe area"));
+        for(auto *b:quickActions)b->setVisible((!simple && !compact) || b->objectName()=="quickGrid" || b->objectName()=="quickSidebyside" || b->objectName()=="quickPictureinpicture");
+    }
+    void updateThumbnails() {
+        if(!sceneList->isVisible() || (thumbClock.isValid() && thumbClock.elapsed()<330))return;
+        thumbClock.restart();
+        QSignalBlocker block(sceneList);
+        int updated=0;
+        for(int n=0;n<sceneList->count() && n<int(scenes.size()) && updated<10;++n) {
+            auto *row=sceneList->item(n);
+            if(!sceneList->viewport()->rect().intersects(sceneList->visualItemRect(row)))continue;
+            row->setIcon(sceneDiagram(scenes[n],true));++updated;
+        }
+    }
     void rebuildSources() {
         rebuilding = true; sourceList->clear();
         for (const auto &item : sources) {
@@ -1592,10 +1916,8 @@ struct MixerWidget::Impl {
         comments->setToolTip(studioText("Choose a comment in Chat. Change its position in Advanced."));
         rebuilding = false;
     }
-    QIcon sceneDiagram(const Scene &scene) {
-        // Draw just the layout when it changes. No frame reads or live camera
-        // thumbnails in the scene picker, even for backstage guests.
-        QPixmap icon(QSize(Width,Height).scaled(72,44,Qt::KeepAspectRatio));
+    QIcon sceneDiagram(const Scene &scene,bool live=false) {
+        QPixmap icon(QSize(Width,Height).scaled(144,84,Qt::KeepAspectRatio));
         icon.fill(scene.background);
         QPainter painter(&icon);
         painter.setPen(QPen(QColor("#0b1420"),2));
@@ -1606,6 +1928,21 @@ struct MixerWidget::Impl {
             const int hue = int(qHash(item->id,0)%360);
             painter.setBrush(item->kind=="color" || item->kind=="title" ? item->color.lighter(140) : QColor::fromHsv(hue,135,220));
             const auto &r = layer.rect;
+            if(live && item->admitted && !privateBreak) {
+                QImage image;
+                {std::unique_lock lock(item->imageMutex,std::try_to_lock);if(lock)image=item->image;}
+                if(!image.isNull()){
+                    const QRectF bounds(r.x()*icon.width(),r.y()*icon.height(),r.width()*icon.width(),r.height()*icon.height());
+                    const auto &c=layer.crop;
+                    QRectF crop(c.x()*image.width(),c.y()*image.height(),c.width()*image.width(),c.height()*image.height());
+                    QSizeF draw=crop.size();
+                    if(layer.fit=="stretch")draw=bounds.size();
+                    else draw.scale(bounds.size(),layer.fit=="fill"?Qt::KeepAspectRatioByExpanding:Qt::KeepAspectRatio);
+                    painter.save();painter.setClipRect(bounds);painter.setOpacity(layer.opacity);
+                    painter.drawImage(QRectF(bounds.center()-QPointF(draw.width()/2,draw.height()/2),draw),image,crop);
+                    painter.restore();continue;
+                }
+            }
             painter.drawRect(QRectF(r.x()*icon.width(),r.y()*icon.height(),r.width()*icon.width(),r.height()*icon.height()));
         }
         painter.end();
@@ -2488,11 +2825,11 @@ struct MixerWidget::Impl {
     }
 
     bool setupBusy() const {
-        return core->isLive() || q->property("outputBusy").toBool() || recordingBusy() ||
+        return core->isLive() || q->property("outputBusy").toBool() || recordingBusy() || replayArmed ||
             virtualCamera->isChecked() || spoutOutput->isChecked() || guestReturnEnabled->isChecked();
     }
     void addTemplate(int type) {
-        if(setupBusy()) { message(studioText("Stop outputs and recording before adding a template."));return; }
+        if(setupBusy()) { message(studioText("Stop outputs, recording and replay before adding a template."));return; }
         LayoutImport plan;
         ImportedLayout scene;
         QStringList labels;
@@ -2636,7 +2973,7 @@ struct MixerWidget::Impl {
             checks->setText(details.join("\n"));
             if(!rehearsal.isEmpty() && recorder.path()==rehearsal)
                 feedback->setText(recordingBusy()?studioText("Rehearsal · ")+elapsedLabel(recordClock)+"   "+recorder.status():recorder.status());
-            else if(busy) feedback->setText(studioText("Stop recording, streaming, guest returns and local outputs to rehearse privately."));
+            else if(busy) feedback->setText(studioText("Stop recording, replay, streaming, guest returns and local outputs to rehearse privately."));
         };
         QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(200);update();
         dialog.resize(600,500);dialog.exec();
@@ -2987,7 +3324,8 @@ struct MixerWidget::Impl {
                 announcedRecordingStatus = recordingState; announce(recordingStatus, recordingText);
             }
         }
-        canvasFormat->setEnabled(!core->isLive() && !recordingBusy() && !guestReturnEnabled->isChecked() && !virtualCamera->isChecked() && !spoutOutput->isChecked());
+        refreshReplay();
+        canvasFormat->setEnabled(!core->isLive() && !recordingBusy() && !replayArmed && !guestReturnEnabled->isChecked() && !virtualCamera->isChecked() && !spoutOutput->isChecked());
         recordOutput->setEnabled(!recordingBusy() || recordingActive());
         // Use the nominal render slot, not the GUI timer's variable wake time.
         // Buffered file frames are selected by media PTS. Native device sources
@@ -3042,6 +3380,7 @@ struct MixerWidget::Impl {
         }
         if (outputView) outputView->present(frame);
         recorder.submit(frame, tick);
+        if(memoryRecorder.active())memoryRecorder.submit(frame,tick);
         for (const auto &iso : recordingPlan.load()->isos) if (iso.recorder->active()) {
             QImage picture; auto item = source(iso.id);
             if (item && item->admitted && !privateBreak) { std::lock_guard lock(item->imageMutex); picture = item->image; }
@@ -3106,8 +3445,41 @@ struct MixerWidget::Impl {
             } else sourceHealth->setText(studioText("Select a source to inspect its status."));
         }
     }
+    void voiceTools() {
+        QDialog dialog(q);dialog.setWindowTitle(studioText("Voice and music"));
+        auto *box=new QVBoxLayout(&dialog);
+        note(box,studioText("Program mix"))->setStyleSheet("font-size:18px;font-weight:600");
+        auto *level=new QCheckBox(studioText("Even out voice volume"),&dialog);
+        level->setChecked(levelVoices);level->setObjectName("levelVoices");box->addWidget(level);
+        auto *duck=new QCheckBox(studioText("Lower background audio by up to 12 dB during speech"),&dialog);
+        duck->setChecked(duckBed);duck->setObjectName("duckMusic");box->addWidget(duck);
+        note(box,studioText("Auto treats microphones, guests and wireless cameras as voices. Only voices audible on Program lower background sound. Headphones, guest returns and separate tracks keep their own mix."));
+        auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);auto *panel=new QWidget;
+        auto *rows=new QFormLayout(panel);scroll->setWidget(panel);box->addWidget(scroll,1);
+        QMap<QString,QComboBox*> roles;
+        for(const auto &s:sources)if(s->hasAudio()){
+            auto *role=new QComboBox;
+            role->setAccessibleName(s->name);role->setObjectName("voiceRole_"+s->id);
+            role->addItems({studioText("Auto"),studioText("Voice"),studioText("Background")});
+            role->setCurrentIndex(s->voiceRole);roles.insert(s->id,role);
+            auto *name=new QLabel(s->name);name->setTextFormat(Qt::PlainText);
+            rows->addRow(name,role);
+        }
+        if(roles.isEmpty())rows->addRow(new QLabel(studioText("Add an audio source to assign roles.")));
+        note(box,studioText("Use Noise suppression, Gate and Compress on individual tracks in the Audio mixer."));
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Cancel);
+        box->addWidget(buttons);
+        QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        QObject::connect(buttons->button(QDialogButtonBox::Apply),&QPushButton::clicked,&dialog,[&]{
+            for(auto it=roles.begin();it!=roles.end();++it)if(auto item=source(it.key()))item->voiceRole=it.value()->currentIndex();
+            levelVoices=level->isChecked();duckBed=duck->isChecked();changed();dialog.accept();
+        });
+        dialog.resize(470,380);dialog.exec();
+    }
     void mixAudio() {
         auto next = std::chrono::steady_clock::now();
+        float attenuation=1.f;
+        int hold=0;
         IsolatedAudioMonitor monitor;
         std::shared_ptr<const QString> openedDevice;
         while (running) {
@@ -3123,6 +3495,10 @@ struct MixerWidget::Impl {
             // wall-clock stamping would overlap them and corrupt AAC timing.
             chunk.captureTime100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(audioTime.time_since_epoch()).count()/100;
             std::vector<float> headphones(960, 0), hostTalk(960, 0), conversationExtra(960, 0);
+            std::array<float,960> voices{};
+            std::array<float,960> rideDelta{};
+            const bool duck=duckBed.load(), level=levelVoices.load();
+            const bool mixVoices=duck || level || attenuation<.99999f;
             struct ReturnMix { std::shared_ptr<GuestReturn> output; std::vector<float> own; };
             std::vector<ReturnMix> returns;
             {
@@ -3171,6 +3547,16 @@ struct MixerWidget::Impl {
                     processed[n] = processed[n+1] = mono;
                 }
                 if (!six) item->processor.process(processed, item->noiseSuppression, item->noiseGate, item->compression);
+                const auto role=item->voiceRole.load();
+                const bool speech=mixVoices && (role==1 || (role==0 && (microphone || item->kind=="guest" || item->kind=="wireless")));
+                const float oldRide=item->ride;
+                if(speech && level) {
+                    double energy=0;
+                    for(float v:processed)energy+=v*v;
+                    const float rms=float(std::sqrt(energy/processed.size()));
+                    const float target=rms>.008f ? std::clamp(.10f/rms,.35f,2.f) : 1.f;
+                    item->ride+=(target-item->ride)*(target<item->ride?.20f:.022f);
+                } else item->ride=1;
                 std::vector<float> isolated;
                 if (separateAudio) isolated.resize(960);
                 for (size_t i = 0; i < chunk.samples.size(); ++i) {
@@ -3183,7 +3569,12 @@ struct MixerWidget::Impl {
                         delayed = item->delayedSamples.front(); item->delayedSamples.pop_front();
                     }
                     if (separateAudio) isolated[i] = !privateBreak && item->admitted && programAllowed && !talking ? delayed*sourceGain : 0.f;
-                    chunk.samples[i] += delayed*gain;
+                    const float programSample=delayed*gain;
+                    chunk.samples[i]+=programSample;
+                    if(speech){
+                        voices[i]+=programSample;
+                        if(level)rideDelta[i]+=programSample*(std::lerp(oldRide,item->ride,float(i/2+1)/480)-1.f);
+                    }
                     conversationExtra[i] += delayed*(conversationGain-gain);
                     if (output) returns.back().own[i] = delayed*conversationGain;
                     if (talking) hostTalk[i] += delayed*sourceGain;
@@ -3214,6 +3605,23 @@ struct MixerWidget::Impl {
                 if (peak > .98f) for (auto &sample : bus.own) sample *= .98f/peak;
                 bus.output->audio(std::move(bus.own), chunk.captureTime100ns);
             }
+            // Only public speech can duck the Program bed. Preserve guest
+            // mix-minus, private talkback, headphones and isolated tracks.
+            double energy=0;
+            if(duck)for(size_t n=0;n<voices.size();++n) {
+                const float audible=voices[n]+rideDelta[n];
+                energy+=audible*audible;
+            }
+            if(duck && !privateBreak && energy>voices.size()*.0004)hold=24;
+            else if(hold>0)--hold;
+            if(!duck || privateBreak)hold=0;
+            const float target=hold ? .25f:1.f;
+            const float end=attenuation+(target-attenuation)*(hold?.36f:.025f);
+            if(mixVoices)for(size_t n=0;n<voices.size();++n){
+                const auto bed=chunk.samples[n]-voices[n];
+                chunk.samples[n]+=rideDelta[n]-bed*(1.f-std::lerp(attenuation,end,float(n/2+1)/480));
+            }
+            attenuation=end;bedGain=end;
             float peak = 0;
             if (privateBreak) std::fill(chunk.samples.begin(), chunk.samples.end(), 0.f);
             for (auto &value : chunk.samples) { value *= masterGain; peak = std::max(peak, std::abs(value)); }
@@ -3234,6 +3642,7 @@ struct MixerWidget::Impl {
                 if (monitoring) monitor.write(headphones);
             } else if (openedDevice) { monitor.close(); openedDevice.reset(); }
             recorder.audio(chunk.samples, chunk.captureTime100ns);
+            if(memoryRecorder.active())memoryRecorder.audio(chunk.samples,chunk.captureTime100ns);
             for (size_t n=0; n<audioTracks.size(); ++n) recorder.audio(audioTracks[n],chunk.captureTime100ns,int(n)+1);
             for (size_t n=0; n<isoAudio.size(); ++n) recording->isos[n].recorder->audio(isoAudio[n],chunk.captureTime100ns);
             if (core->isLive()) core->submitMixerAudio(std::move(chunk));
@@ -3252,6 +3661,7 @@ struct MixerWidget::Impl {
             }
             jsonSources.append(QJsonObject{{"id", item->id}, {"name", item->name}, {"kind", item->kind},
             {"layoutPlaceholder",item->layoutPlaceholder},
+            {"voiceRole",item->voiceRole.load()},
             {"locator", locator}, {"invite", item->invite}, {"color", item->color.name(QColor::HexArgb)}, {"gain", item->gain.load()},
             {"noiseSuppression", item->noiseSuppression.load()}, {"noiseGate", item->noiseGate.load()}, {"compression", item->compression.load()}, {"muted", item->muted.load()}, {"followsScene", item->followsScene.load()}, {"monitored", item->monitored.load()}, {"transparent", item->transparent}, {"audioDelayMs", item->audioDelayMs.load()},
             {"preserveColorMetadata", item->preserveColorMetadata},
@@ -3269,6 +3679,7 @@ struct MixerWidget::Impl {
             jsonScenes.append(QJsonObject{{"id", scene.id}, {"name", scene.name}, {"background", scene.background.name(QColor::HexArgb)}, {"layers", layers}});
         }
         return {{"version", 1}, {"sources", jsonSources}, {"scenes", jsonScenes}, {"comments",chatPanel->layer.json()},
+            {"levelVoices",levelVoices.load()},{"duckBed",duckBed.load()},
             {"recordAudioSources",QJsonArray::fromStringList(recordAudioSources)}, {"recordIsoSources",QJsonArray::fromStringList(recordIsoSources)},
             {"room", room}, {"roomPassword", roomPassword}, {"guestReturns", guestReturnEnabled->isChecked()}, {"masterGain", masterGain.load()}, {"canvasFormat", canvasFormat->currentIndex()}, {"renderer", renderer->currentIndex()}};
     }
@@ -3296,7 +3707,7 @@ struct MixerWidget::Impl {
         return true;
     }
     bool saveAs(const QString &path) {
-        if (recordingBusy()) { message("Stop recording before changing the active show. Use Save a copy while recording."); return false; }
+        if (recordingBusy() || replayArmed) { message("Stop recording and replay before changing the active show. Use Save a copy while recording."); return false; }
         if (!QFileInfo(path).isAbsolute() || !path.endsWith(".mixer.json",Qt::CaseInsensitive)) { message("Use an absolute .mixer.json path."); return false; }
         auto lease = showFileAccess().reserve(path);
         if (!lease.allowed) { message("This show is open in another instance, or its folder cannot be locked."); return false; }
@@ -3358,6 +3769,7 @@ struct MixerWidget::Impl {
             const auto obj = value.toObject(); auto item = std::make_shared<Source>();
             item->id = obj["id"].toString(); item->name = obj["name"].toString().left(256); item->kind = obj["kind"].toString();
             item->layoutPlaceholder = item->kind=="title" && obj["layoutPlaceholder"].toBool();
+            item->voiceRole=std::clamp(obj["voiceRole"].toInt(),0,2);
             if (QUuid(item->id).isNull() || sourceIds.contains(item->id) || !kinds.contains(item->kind)) { message("Invalid or duplicate source in show."); return false; }
             sourceIds.insert(item->id);
             item->locator = obj["locator"].toString().left(16384); item->invite = obj["invite"].toString().left(16384);
@@ -3437,6 +3849,7 @@ struct MixerWidget::Impl {
                 query.removeAllQueryItems("room"); query.addQueryItem("room", name.left(30)); url.setQuery(query); *link = url.toString(QUrl::FullyEncoded);
             }
         }
+        levelVoices=data["levelVoices"].toBool();duckBed=data["duckBed"].toBool();
         if (auto *slider = q->findChild<QSlider*>("masterGain")) slider->setValue(qRound(std::clamp(data["masterGain"].toDouble(1), 0.0, 1.5)*100));
         std::vector<std::shared_ptr<Source>> old;
         { std::lock_guard lock(sourcesMutex); old.swap(sources); sources = std::move(incoming); }
@@ -3455,11 +3868,6 @@ MixerWidget::MixerWidget(app::VersusApp *core, QWidget *parent) : QWidget(parent
     setWorkspaceLayout(QSettings(QSettings::defaultFormat(),QSettings::UserScope,"VDO.Ninja","Video Mixer").value("ui/workspaceLayout", "balanced").toString());
 }
 MixerWidget::~MixerWidget() = default;
-void MixerWidget::resizeEvent(QResizeEvent *event) {
-    QWidget::resizeEvent(event);
-    // Chat visibility is the operator's choice, including on smaller displays.
-    // The workspace scroll host keeps controls reachable when space is limited.
-}
 bool MixerWidget::confirmPracticeOutput() { return impl_->chatPanel->confirmPracticeOutput(); }
 bool MixerWidget::practiceMode() const { return impl_->chatPanel->engine.settings.practice; }
 void MixerWidget::shutdown() { impl_->shutdown(); }
@@ -3489,6 +3897,8 @@ void MixerWidget::setWorkspaceLayout(const QString &layout) {
     auto *root = i.studioLayout;
     root->setStretch(root->indexOf(i.panels), layout == "simple" ? 2 : 4);
     setProperty("workspaceLayout", layout);
+    i.workspaceChoice->setCurrentIndex(std::max(0,i.workspaceChoice->findData(layout)));
+    i.fitWorkspace();
     if (qApp->property("studioShow").toString().isEmpty())
         QSettings(QSettings::defaultFormat(),QSettings::UserScope,"VDO.Ninja","Video Mixer").setValue("ui/workspaceLayout", layout);
 }
@@ -3535,7 +3945,11 @@ QJsonObject MixerWidget::controlState() const {
         {"canvas", QJsonObject{{"width", i.Width}, {"height", i.Height}, {"fps", i.canvasFps},
             {"format", i.canvasFormat->currentIndex()}, {"renderer", i.renderer->currentIndex() == 0 ? "gpu" : "cpu"},
             {"active_renderer", i.programRenderer}, {"renderer_error", i.compositorError}}},
+        {"replay",QJsonObject{{"enabled",i.replayArmed},{"seconds",i.replay ? i.replay->seconds():0},{"length",i.replayLength},
+            {"shared",bool(i.replay && i.replayShared)},{"saving",i.clipPending},{"status",i.clipStatus},
+            {"encoder",i.replayArmed?(i.replayShared?i.recorder.encoder():i.memoryRecorder.encoder()):QString()}}},
         {"recording", QJsonObject{{"active", i.recordingActive()}, {"busy", i.recordingBusy()}, {"program_active",i.recorder.active()},
+            {"mode",i.recordMode},{"encoder",i.recorder.encoder()},
             {"audio_sources",QJsonArray::fromStringList(i.recordingPlan.load()->audioIds)}, {"audio_choices",audioChoices}, {"separate_videos",isoRecordings},
             {"status", i.recorder.status()}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}}},
         {"monitor", QJsonObject{{"enabled", i.monitorEnable->isChecked()}, {"device", i.monitorDevice->currentData(Qt::UserRole+1).toString()}, {"gain", i.monitorGain.load()}, {"refreshing", i.monitorDevicesRefreshing}, {"devices", monitorDevices}}},
@@ -3544,6 +3958,7 @@ QJsonObject MixerWidget::controlState() const {
         {"browser_resource_budget",ProcessWorker::browserBudgetState()},
         {"local_outputs",QJsonObject{{"spout",i.spoutOutput->isChecked()},{"virtual_camera",i.virtualCamera->isChecked()},
             {"configuring",!i.virtualCamera->isEnabled()},{"status",i.localOutputs.status()}}},
+        {"voice",QJsonObject{{"level",i.levelVoices.load()},{"duck",i.duckBed.load()},{"bed_gain",i.bedGain.load()}}},
         {"master_gain", i.masterGain.load()}, {"master_peak", i.masterPeak.load()}};
 }
 QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
@@ -3556,7 +3971,7 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
         for (int n = 0; n < int(i.scenes.size()); ++n) if (i.scenes[n].id == id) return n;
         return -1;
     };
-    const auto outputsBusy = [&] { return i.core->isLive() || i.recordingBusy() || i.spoutOutput->isChecked() ||
+    const auto outputsBusy = [&] { return i.core->isLive() || i.recordingBusy() || i.replayArmed || i.spoutOutput->isChecked() ||
         i.virtualCamera->isChecked() || i.guestReturnEnabled->isChecked(); };
     QJsonObject result{{"ok", true}, {"command", command}};
     if (command == "scene.add") {
@@ -3716,6 +4131,19 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
         i.changed();
     } else if (command == "record.export") {
         const auto error = i.exportRecording(c["input"].toString(),c["path"].toString()); if (!error.isEmpty()) return fail(error);
+    } else if (command=="replay.set") {
+        const bool enabled=c["enabled"].toBool();
+        if(enabled && i.chatPanel->engine.settings.practice && !c["acknowledgePractice"].toBool())return fail("Acknowledge practice chat first.");
+        const int seconds=c["seconds"].toInt(i.replayLength);
+        if(!QList<int>{15,30,60}.contains(seconds))return fail("Choose 15, 30 or 60 seconds.");
+        if(seconds!=i.replayLength || enabled!=i.replayArmed){i.replayLength=seconds;i.armReplay(enabled);}
+    } else if(command=="replay.save"){
+        if(c["path"].toString().isEmpty())return fail("Provide a new MKV path.");
+        const auto why=i.saveClip(c["path"].toString());if(!why.isEmpty())return fail(why);
+    } else if(command=="record.encoder"){
+        const auto index=i.recordEncoder->findData(c["mode"].toString());
+        if(index<0 || i.recordingBusy() || i.replayArmed)return fail("Stop recording and replay first. Choose a supported encoder.");
+        i.recordEncoder->setCurrentIndex(index);
     } else if (command == "record.start") {
         if (i.chatPanel->engine.settings.practice && !c["acknowledgePractice"].toBool()) return fail("Pretend comments will be recorded. Set acknowledgePractice to true to continue.");
         const QString path = c["path"].toString();

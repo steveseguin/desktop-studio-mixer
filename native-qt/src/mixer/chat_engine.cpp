@@ -93,10 +93,13 @@ ChatEngine::ChatEngine(QObject *parent) : QObject(parent), model(this), impl_(st
         {std::lock_guard lock(impl_->mutex);messages=std::exchange(impl_->messages,{});health=impl_->health;
             if(!impl_->image.isNull()){image_=impl_->image;renderedToken_=impl_->imageToken;}}
         QList<QJsonObject> batch;
+        bool support=false;
         for(const auto &entry:messages){auto m=entry.toObject();
             if(m.value("removed").toBool()){model.appendBatch(batch);batch.clear();emit commentDeleted(m);model.removeMatching(m);continue;}
             if(m["practice"].toBool()&&!settings.practice)continue;m["engineId"]=m.value("id");m["id"]=QUuid::createUuid().toString(QUuid::Id128);batch.append(m);
+            support|=chatIsSupportEvent(m);
         }model.appendBatch(batch);
+        if(support)emit supportReceived();
         emit updated();
     });poll_.start(33);configure();
 }

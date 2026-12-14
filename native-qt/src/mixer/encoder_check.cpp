@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cmath>
 #include <thread>
+#include <future>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -37,6 +38,8 @@ constexpr Candidate candidates[] = {
 struct Result {
     QString encoder, note;
     double score = -1;
+    bool hardware=false;
+    Clock::time_point firstFrame{}, lastFrame{};
 };
 QByteArray decode(const QString &ffmpeg, const QString &path, const QStringList &args) {
     QProcess process;
@@ -62,6 +65,7 @@ Result measure(Candidate candidate, QSize size, int fps, int kbps, const std::at
     video::VideoEncoder encoder;
     if (!encoder.initialize(cfg)) return fail("Unavailable or initialization failed");
     result.encoder=QString::fromStdString(encoder.activeEncoderName());
+    result.hardware=encoder.isHardwareEncoderActive();
     const auto reason=QString::fromStdString(encoder.encoderFallbackReason());
     output::MediaConfig media;
     media.width=cfg.width; media.height=cfg.height; media.fps=fps; media.videoBitrateKbps=kbps;
@@ -78,6 +82,7 @@ Result measure(Candidate candidate, QSize size, int fps, int kbps, const std::at
     std::vector<float> tone(960);
     for (int i=0; i<480; ++i) tone[2*i]=tone[2*i+1]=float(.2*std::sin(2*3.141592653589793*700*i/48000));
     const auto start=Clock::now();
+    result.firstFrame=start;
     const auto epoch=std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count()/100;
     const int total=fps*3;
     int audio=0, delivered=0;
@@ -110,7 +115,8 @@ Result measure(Candidate candidate, QSize size, int fps, int kbps, const std::at
             ++audio;
         }
     }
-    const double elapsed=std::chrono::duration<double>(Clock::now()-start).count()+1.0/fps;
+    result.lastFrame=Clock::now();
+    const double elapsed=std::chrono::duration<double>(result.lastFrame-start).count()+1.0/fps;
     // Give the asynchronous recording worker a chance to consume its tail.
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     mux.stop(); encoder.shutdown();
@@ -144,7 +150,8 @@ Result measure(Candidate candidate, QSize size, int fps, int kbps, const std::at
 }
 } // namespace
 
-QString checkEncoders(QWidget *parent,QSize size,int fps,int bitrate) {
+QString checkEncoders(QWidget *parent,QSize size,int fps,int bitrate,QString &recording) {
+    recording.clear();
     using ui::studioText;
     QDialog dialog(parent);
     dialog.setWindowTitle(studioText("Compare encoders"));
@@ -168,12 +175,26 @@ QString checkEncoders(QWidget *parent,QSize size,int fps,int bitrate) {
     run->setObjectName("runEncoderCheck");
     auto *apply=buttons->addButton(studioText("Use recommendation"),QDialogButtonBox::AcceptRole);
     apply->setObjectName("applyEncoderCheck"); apply->setEnabled(false); layout->addWidget(buttons);
+    auto *pair=buttons->addButton(studioText("Use both GPUs"),QDialogButtonBox::AcceptRole);
+    pair->setObjectName("applyPair");pair->setEnabled(false);
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QObject::connect(apply,&QPushButton::clicked,&dialog,&QDialog::accept);
     auto cancelled=std::make_shared<std::atomic_bool>(false);
     int index=0,best=-1;
+    std::vector<std::pair<double,int>> hardware;
+    int stream=-1,local=-1;
+    bool both=false;
+    QObject::connect(pair,&QPushButton::clicked,&dialog,[&]{both=true;dialog.accept();});
     double score=0;
     QFutureWatcher<Result> watcher;
+    QFutureWatcher<QString> pairing;
+    QObject::connect(&pairing,&QFutureWatcher<QString>::finished,&dialog,[&]{
+        const auto text=pairing.result();
+        pair->setEnabled(!text.isEmpty());
+        summary->setText(studioText("Recommended for streaming · %1. ").arg(candidates[best].label)+
+            (text.isEmpty()?studioText("Concurrent recording could not be verified. Keep recording on its current encoder."):text));
+        apply->setEnabled(true);
+    });
     const auto next=[&] {
         const auto candidate=candidates[index];
         table->setItem(index,2,new QTableWidgetItem(studioText("Recording…")));
@@ -182,20 +203,41 @@ QString checkEncoders(QWidget *parent,QSize size,int fps,int bitrate) {
     };
     QObject::connect(&watcher,&QFutureWatcher<Result>::finished,&dialog,[&]{
         const auto result=watcher.result();
+        if(index>0 && index<4 && result.hardware && result.score>=0)hardware.emplace_back(result.score,index);
         table->setItem(index,1,new QTableWidgetItem(result.encoder));
         auto *detail=new QTableWidgetItem(result.note);detail->setToolTip(result.note);table->setItem(index,2,detail);
         if(result.score>=0 && (best<0 || result.score<score)) { best=index; score=result.score; }
         if(++index<table->rowCount()) { next(); return; }
         if(best>=0) {
             table->selectRow(best);
+            if(hardware.size()>=2){
+                std::sort(hardware.begin(),hardware.end());
+                stream=hardware[0].second;local=hardware[1].second;
+                summary->setText(studioText("Checking simultaneous stream and recording · %1 + %2").arg(candidates[stream].label,candidates[local].label));
+                pairing.setFuture(QtConcurrent::run([=]()->QString {
+                    const int localRate=size.width()*size.height()>=1920*1080 && fps>30?24000:12000;
+                    try {
+                        auto other=std::async(std::launch::async,[=]{return measure(candidates[local],size,fps,localRate,*cancelled);});
+                        const auto a=measure(candidates[stream],size,fps,bitrate,*cancelled);
+                        const auto b=other.get();
+                        if(a.score<0 || b.score<0 || !a.hardware || !b.hardware || a.encoder==b.encoder)return {};
+                        // Driver initialization can serialize even when both workers
+                        // are running. Require actual overlap of the three-second samples.
+                        if(std::min(a.lastFrame,b.lastFrame)-std::max(a.firstFrame,b.firstFrame)<std::chrono::seconds(2))return {};
+                        return studioText("Both GPUs passed together · %1 for stream, %2 for recording and replay.").arg(candidates[stream].label,candidates[local].label);
+                    } catch(...) {return {};}
+                }));
+                return;
+            }
             summary->setText(studioText("Recommended for this format · %1. Based on decoded motion, gaps and encoder call time. Applies to stream output only.").arg(candidates[best].label));
             apply->setEnabled(true);
         } else summary->setText(studioText("No usable recordings. Keep your current setting and try a smaller canvas."));
     });
     QObject::connect(run,&QPushButton::clicked,&dialog,[&]{run->setEnabled(false);next();});
-    dialog.resize(720,365);
+    dialog.resize(760,390);
     const bool accepted=dialog.exec()==QDialog::Accepted;
     *cancelled=true;
+    if(accepted && both && stream>0 && local>0){recording=candidates[local].mode;return candidates[stream].mode;}
     return accepted && best>=0 ? QString(candidates[best].mode) : QString();
 }
 } // namespace versus::mixer

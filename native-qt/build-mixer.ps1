@@ -3,9 +3,17 @@ param(
     [string]$PackageDirectory = 'dist/desktop-studio-portable',
     [ValidateRange(1, 64)][int]$Jobs = 8,
     [switch]$Package,
+    [switch]$RequireTrustedSignature,
     [switch]$Installer
 )
 $ErrorActionPreference = 'Stop'
+function Confirm-StudioArtifactTrust([string]$Path) {
+    if (!$RequireTrustedSignature) { return }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid') {
+        throw "Windows did not validate the signature for $Path. $($signature.StatusMessage)"
+    }
+}
 & (Join-Path $PSScriptRoot 'tools/restore-webview2.ps1')
 $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
 $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -102,6 +110,7 @@ if ($Package -or $Installer) {
     # Sign the payload before archiving so the portable and installed app agree.
     & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @("$packageRoot/desktop-studio.exe")
     if ($LASTEXITCODE -ne 0) { throw 'Application signing failed.' }
+    Confirm-StudioArtifactTrust "$packageRoot/desktop-studio.exe"
     Write-Output "Portable app: $packageRoot/desktop-studio.exe"
     $project = Get-Content (Join-Path $PSScriptRoot 'CMakeLists.txt') -Raw
     if ($project -notmatch 'project\(video-mixer-native-qt VERSION ([0-9.]+)') { throw 'Cannot read app version.' }
@@ -123,6 +132,7 @@ if ($Package -or $Installer) {
         if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
         & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @($setupPath)
         if ($LASTEXITCODE -ne 0) { throw 'Installer signing failed.' }
+        Confirm-StudioArtifactTrust $setupPath
         Write-Output "Installer: $setupPath"
     }
 }

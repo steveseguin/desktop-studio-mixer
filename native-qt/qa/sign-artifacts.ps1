@@ -183,7 +183,11 @@ if ($signingAvailable) {
                 throw "Signature check failed (status=$($signature.Status), message=$($signature.StatusMessage))"
             }
             $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { "(none)" }
-            Write-Host "  PASS $($file.Name) (status=$($signature.Status), signer=$subject)"
+            if ($signature.Status -eq 'Valid') {
+                Write-Host "  PASS $($file.Name) (status=$($signature.Status), signer=$subject)"
+            } else {
+                Write-Warning "$($file.Name) is signed, but Windows trust validation failed. $($signature.StatusMessage)"
+            }
         } catch {
             $message = $_.Exception.Message
             Write-Warning "  FAIL $($file.Name): $message"

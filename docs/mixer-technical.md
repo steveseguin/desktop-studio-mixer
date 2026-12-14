@@ -67,7 +67,16 @@ The default `desktop-studio-portable` folder produces the versioned ZIP and inst
 
 The pinned SDK is fetched from NuGet; other native dependencies use CMake FetchContent. Downloaded dependencies, build outputs, local shows, and QA artifacts are excluded from Git.
 
+For a distribution build pass `-RequireTrustedSignature` with `-Package` or `-Installer`. Windows must report a valid Authenticode chain for the app and any generated installer. Development signing can complete with a warning when the local certificate is untrusted. Do not publish a package on that basis.
+
 ## Validation and provenance
+
+The Windows workflows under `native-qt/e2e` take `--package` pointing to the extracted Windows folder and a fresh `--report` outside the checkout. Run GUI workflows one at a time on an unlocked desktop. The creator workflow temporarily registers global shortcuts and moves the pointer. Close other instances that use those shortcuts.
+
+- `mixer-creator-e2e.py` checks drag and drop, Take, moving thumbnails, global hotkeys, support review and a saved clip.
+- `mixer-voice-e2e.py` compares decoded Program and isolated tone amplitudes before and after making a presenter private.
+- `mixer-replay-e2e.py` checks independent and shared Quick Sync replay plus recording. This workflow needs Quick Sync.
+- `mixer-live-endurance-e2e.py` needs `--mediamtx` pointing to MediaMTX, Edge, Playwright, NVENC, Quick Sync and space for a two-hour recording. It connects generated browser guests over VDO.Ninja, uses private practice chat and two local RTMP destinations, interrupts only the secondary receiver and decodes output samples. Allow network access for guest signaling. The default is 7200 seconds. Set `STUDIO_SOAK_SECONDS` for shorter diagnostics. Keep these local profiles and recordings private.
 
 [0.9.2 Windows release validation](https://github.com/steveseguin/desktop-studio-mixer/blob/main/docs/mixer-0.9.2-release.md)
 covers the signed package on RX 9060 XT, codec playback, Auto fallback,

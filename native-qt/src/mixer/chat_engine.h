@@ -36,6 +36,7 @@ public:
     QString renderedToken() const { return renderedToken_; }
 signals:
     void updated();
+    void supportReceived();
     void commentDeleted(const QJsonObject &deletion);
 private:
     struct Impl;

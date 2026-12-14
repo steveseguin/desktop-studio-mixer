@@ -30,6 +30,7 @@ public:
     void compose(QImage &frame, bool privateBreak);
     void setPrivateBreak(bool enabled);
     void hideComment();
+    void nextSaved();
     void refresh();
     bool confirmPracticeOutput();
     bool practiceAcknowledged = false;

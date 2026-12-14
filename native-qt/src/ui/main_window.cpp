@@ -732,7 +732,8 @@ MainWindow::MainWindow(
             const auto size=studio->canvasSize();
             const auto fps=studio->canvasFrameRate();
             const auto kbps=selectedBitrateKbps();
-            auto chosen=mixer::checkEncoders(this,size,fps,kbps);
+            QString recording;
+            auto chosen=mixer::checkEncoders(this,size,fps,kbps,recording);
             if (chosen.isEmpty()) return;
             if (isLive_ || startInProgress_ || stopInProgress_ || size!=studio->canvasSize() ||
                 fps!=studio->canvasFrameRate() || selectedBitrateKbps()!=kbps) {
@@ -741,6 +742,10 @@ MainWindow::MainWindow(
             }
             const int index=encoderSelect_->findData(chosen);
             if (index>=0) {
+                if(!recording.isEmpty()) {
+                    const auto reply=studio->controlCommand({{"command","record.encoder"},{"mode",recording}});
+                    if(reply.contains("error")){updateStatus(reply["error"].toString(),"error");return;}
+                }
                 encoderSelect_->setCurrentIndex(index);
                 updateStatus(studioText("Output encoder set to %1").arg(encoderSelect_->currentText()),"ready");
             }
@@ -1646,7 +1651,7 @@ void MainWindow::setupMenuBar() {
     }
     appearanceMenu->addSeparator();
     auto *layouts = appearanceMenu->addMenu(studioText("Workspace &layout"));
-    const QList<QPair<QString, QString>> layoutChoices{{"balanced", "&Balanced"}, {"simple", "&Simple"}, {"podcast", "&Podcast - larger audio mixer"}, {"production", "P&roduction - larger source panel"}};
+    const QList<QPair<QString, QString>> layoutChoices{{"simple", "&Simple"}, {"balanced", "S&tudio"}, {"advanced", "&Advanced"}, {"podcast", "&Podcast - larger audio mixer"}, {"production", "P&roduction - larger source panel"}};
     for (const auto &[id, label] : layoutChoices) {
         auto *action = layouts->addAction(studioText(label.toUtf8().constData())); action->setObjectName("layout_"+id);
         connect(action, &QAction::triggered, this, [this, id] {

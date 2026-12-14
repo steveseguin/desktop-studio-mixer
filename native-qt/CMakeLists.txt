@@ -172,6 +172,7 @@ set(VERSUS_SOURCES
     src/mixer/encoder_check.cpp
     src/mixer/gpu_compositor.cpp
     src/mixer/program_recorder.cpp
+    src/mixer/replay_buffer.cpp
     src/mixer/media_source.cpp
     src/mixer/mixer_widget.cpp
     src/mixer/browser_source.cpp

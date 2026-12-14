@@ -478,6 +478,28 @@
         "id"
       ]
     },
+    "replay.set": {
+      "description":"Enable or clear the private Program replay buffer. Resets on recording transitions.",
+      "type":"object","additionalProperties":false,
+      "properties":{
+        "command":{"const":"replay.set"},
+        "enabled":{"type":"boolean"},
+        "seconds":{"type":"integer","minimum":15,"maximum":60,"enum":[15,30,60]},
+        "acknowledgePractice":{"type":"boolean"}
+      },"required":["command","enabled"]
+    },
+    "replay.save": {
+      "description":"Save a replay asynchronously to a new absolute MKV. Check replay.saving and replay.status.",
+      "type":"object","additionalProperties":false,
+      "properties":{"command":{"const":"replay.save"},"path":{"type":"string","minLength":1,"maxLength":4096}},
+      "required":["command","path"]
+    },
+    "record.encoder": {
+      "description":"Choose the Program recording and replay encoder for this session while both are off.",
+      "type":"object","additionalProperties":false,
+      "properties":{"command":{"const":"record.encoder"},"mode":{"type":"string","enum":["auto","nvenc","qsv","amf","software"]}},
+      "required":["command","mode"]
+    },
     "record.start": {
       "description": "Start independent Program recording to a new absolute .mkv path. Never overwrite. Optional audioSources adds named tracks in Program MKV; isoSources creates separate source MKVs alongside it. Off-screen sources record; mute, On air, backstage and private break still protect audio. Backstage/private break hide ISO video.",
       "type": "object",
@@ -595,7 +617,8 @@
             "balanced",
             "simple",
             "podcast",
-            "production"
+            "production",
+            "advanced"
           ]
         }
       },

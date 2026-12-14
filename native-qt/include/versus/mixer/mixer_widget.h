@@ -30,7 +30,6 @@ signals:
     void toggleOutputRequested();
     void recordRequested();
 private:
-    void resizeEvent(QResizeEvent *event) override;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

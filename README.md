@@ -18,6 +18,8 @@ A Windows studio for live streams, podcasts, interviews and recordings. Mix came
 
 ### New since 0.9.4
 
+- **[Workspaces and replay](docs/mixer-guide.md#workspaces-and-replay)** give you compact controls, moving scene thumbnails, drag-and-drop placement, saved highlights and stream health.
+- **Voice and music** can level presenters and automatically lower background sound during speech. **Compare encoders** can verify a second GPU for recording while you stream.
 - **[Setup and rehearsal](docs/mixer-guide.md#setup-and-rehearsal)** offers four starter scenes, audio and video checks, an encoder comparison and a private ten-second recording with playback and MP4 export.
 - **Guests and slots** assigns or swaps pictures within one scene. The layout buttons below the canvas arrange presenters with a click.
 - **Chat** adds moderator filtering, operator text sizes and a private preview queue for saved comments.

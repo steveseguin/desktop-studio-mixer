@@ -167,11 +167,14 @@ credentials in command history. The live schema describes exact fields and limit
 | `canvas.set` | Resolution/frame-rate preset and CPU/GPU compositor |
 | `local.set` | Isolated Spout/virtual-camera producers and per-user camera registration |
 | `record.start/stop` | Program MKV with optional named audio tracks and separate source MKVs |
+| `record.encoder` | Choose `mode` for Program recording and replay for the session. Use `auto`, `nvenc`, `qsv`, `amf` or `software` while both are stopped |
+| `replay.set` | Set `enabled` and optionally `seconds` (15, 30 or 60). Enabling with practice chat requires `acknowledgePractice` |
+| `replay.save` | Write current Program history asynchronously to a new absolute MKV `path`. Check `replay.saving`, `replay.status` and the resulting file |
 | `record.export` | Remux a completed MKV to a new MP4 |
 | `output.configure/start/stop` | VDO.Ninja, RTMP/RTMPS, RTSP TCP/UDP, SRT caller/listener, WHIP, or file output |
 | `show.save/saveAs/open` | Snapshot export, active Save As, or load an absolute `.mixer.json` path |
 | `show.collect/relink` | Copy assets into a new folder or relink missing local assets |
-| `workspace.set` | Single/Studio mode and workspace layout |
+| `workspace.set` | `mode` is `single` or `studio`. The independent `layout` accepts `simple`, `balanced` (Studio), `advanced`, `podcast` or `production` |
 | `preferences.set` | Theme and next-launch language |
 
 For RTSP, use protocol `rtsp` (TCP), `rtspt` (TCP alias), or `rtsp-udp`, with the server's publishing URL in `url`. RTSP authentication goes in the URL; a nonempty `credential` is rejected. See [RTSP and VRChat](rtsp-vrchat-output.md).

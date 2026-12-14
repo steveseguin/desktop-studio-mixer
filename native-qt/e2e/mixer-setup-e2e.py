@@ -43,6 +43,8 @@ try:
     ctypes.windll.user32.MoveWindow(window.handle,10,10,1366,768,True)
     time.sleep(.8)
     image('window','short.png')
+    ctypes.windll.user32.MoveWindow(window.handle,10,10,2320,1440,True)
+    time.sleep(.7)
     if os.environ.get('STUDIO_CHECK_ENCODERS')=='1':bench()
     scene=template('{HOME}{DOWN}{DOWN}')
     assert scene['name']=='Interview' and len(scene['layers'])==2

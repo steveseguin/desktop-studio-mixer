@@ -106,6 +106,13 @@ try:
     until(both,'Secondary recovery',30)
     assert destinations()[0]['reconnects']==0
     verify(a)
+    if gui:
+        click('studioHealth')
+        health=window.child_window(title='Stream health',control_type='Window')
+        health.wait('ready',timeout=8)
+        health.capture_as_image().save(report/'health.png')
+        health.set_focus()
+        send_keys('{ESC}')
     b_reader=record(1,'recovered',9)
     time.sleep(2)
     command('output.destination',index=1,enabled=False)

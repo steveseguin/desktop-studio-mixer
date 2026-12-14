@@ -157,6 +157,17 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
         if(focused&&chipsScroll_->isAncestorOf(focused))chipsScroll_->ensureWidgetVisible(focused,0,0);
     });
     auto filters=new QHBoxLayout;feedControls->addLayout(filters);
+    auto *alert=new QPushButton(studioText("New support · Review privately"),feedControls_);
+    alert->setObjectName("supportAlert");
+    alert->setStyleSheet("QPushButton#supportAlert { background:#ffbf61; color:#10202e; padding:6px; font-weight:600; }");
+    alert->setToolTip(studioText("Open Thanks. Showing a message on Program takes a separate action."));
+    alert->hide();feedControls->addWidget(alert);
+    connect(&engine,&ChatEngine::supportReceived,this,[this,alert]{if(filter_->mode!="thanks" || engine.model.paused())alert->show();});
+    connect(alert,&QPushButton::clicked,this,[this,alert]{
+        alert->hide();jump();search_->clear();
+        findChild<QPushButton*>("chatFilterThanks")->click();
+        list_->scrollToBottom();
+    });
     filter_=new ChatFilter(this);filter_->setSourceModel(&engine.model);
     filters->setSpacing(4);
     for(const auto &mode:QStringList{"All","Saved","Thanks","Mods"}) {
@@ -164,7 +175,8 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
         b->setObjectName("chatFilter"+mode);
         b->setStyleSheet("padding:5px 4px");
         if(mode=="Mods") b->setToolTip(studioText("Only comments marked as moderator messages by the chat source."));
-        connect(b,&QPushButton::clicked,this,[this,b,mode,filters]{
+        connect(b,&QPushButton::clicked,this,[this,b,mode,filters,alert]{
+            if(mode=="Thanks")alert->hide();
             if(filter_->mode!=mode.toLower())jump();
             filter_->mode=mode.toLower();filter_->refresh();
             for(int i=0;i<filters->count();++i)if(auto other=qobject_cast<QPushButton*>(filters->itemAt(i)->widget()))other->setChecked(other==b);
@@ -275,6 +287,10 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
         refresh();
     });timer_.start(100);refresh();
 }
+void ChatPanel::nextSaved(){
+    if(filter_->mode!="saved")findChild<QPushButton*>("chatFilterSaved")->click();
+    nextSaved_->click();
+}
 void ChatPanel::select(const QString &id) {
     if(id.isEmpty()){jump();return;}if(engine.model.message(id).isEmpty())return;
     QScopedValueRollback guard(syncingSelection_,true);selected_=id;engine.model.setPaused(true);
@@ -366,6 +382,7 @@ void ChatPanel::refresh() {
     chipsScroll_->setVisible(!engine.settings.channels.isEmpty());
     empty_->setVisible(!firstRun&&filter_->rowCount()==0);
     nextSaved_->setVisible(filter_->mode=="saved"&&filter_->rowCount()>0);
+    if(!engine.model.rowCount())findChild<QPushButton*>("supportAlert")->hide();
     empty_->setText(!filter_->query.isEmpty()?studioText("No matching comments. Clear Search to see comments again."):filter_->mode=="saved"?studioText("No saved comments yet. Select a comment, then choose Save."):filter_->mode=="thanks"?studioText("Gifts, donations and membership messages will appear here."):studioText("Waiting for comments."));
     if(filter_->mode=="mods"&&filter_->query.isEmpty())empty_->setText(studioText("Waiting for comments marked as moderator messages by the chat source."));
     practiceAction_->setText(studioText(engine.settings.practice?"Stop practising":"Try it with pretend chat"));

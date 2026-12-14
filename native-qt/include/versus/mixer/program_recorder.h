@@ -9,12 +9,16 @@
 #include "versus/output/output_session.h"
 
 namespace versus::mixer {
+class ReplayBuffer;
 // Independent recording session. The render/audio callbacks never wait for an
 // encoder, disk, or muxer. Video backlog is bounded to the newest complete frame.
 class ProgramRecorder {
 public:
     ~ProgramRecorder();
-    bool start(const QString &path, int width, int height, int fps, const QStringList &extraAudioTracks = {});
+    bool start(const QString &path, int width, int height, int fps, const QStringList &extraAudioTracks = {},
+               QString mode="auto", std::shared_ptr<ReplayBuffer> memoryOnly={});
+    void tap(std::shared_ptr<ReplayBuffer> replay) { replay_.store(std::move(replay)); }
+    QString encoder() const { std::lock_guard lock(mutex_);return encoder_; }
     void stop();
     void requestStop();
     bool busy() const { return busy_; }
@@ -32,6 +36,8 @@ private:
     std::atomic<uint64_t> repeated_{0};
     std::atomic<int64_t> remainingSeconds_{-1};
     std::atomic<std::shared_ptr<output::Session>> session_;
+    std::atomic<std::shared_ptr<ReplayBuffer>> replay_;
+    QString encoder_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     QImage pending_;

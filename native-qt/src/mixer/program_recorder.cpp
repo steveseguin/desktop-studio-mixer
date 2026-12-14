@@ -1,4 +1,5 @@
 #include "versus/mixer/program_recorder.h"
+#include "replay_buffer.h"
 #include "versus/mixer/image_trace.h"
 #include "versus/video/video_encoder.h"
 #include "versus/video/window_capture.h"
@@ -19,18 +20,20 @@ QString ProgramRecorder::status() const {
     }
     std::lock_guard lock(mutex_); return status_;
 }
-bool ProgramRecorder::start(const QString &path, int width, int height, int fps, const QStringList &extraAudioTracks) {
+bool ProgramRecorder::start(const QString &path, int width, int height, int fps, const QStringList &extraAudioTracks,
+                            QString mode,std::shared_ptr<ReplayBuffer> memoryOnly) {
     if (busy_) return false;
     if (worker_.joinable()) worker_.join();
     output::Config config; config.protocol = output::Protocol::Recording; config.url = path.toStdString();
     config.aacBitrateKbps = defaults::RecordingAacBitrateKbps;
-    const auto error = output::validateConfig(config);
+    const auto error = memoryOnly ? std::string() : output::validateConfig(config);
     { std::lock_guard lock(mutex_);
       if (!error.empty()) { status_ = QString::fromStdString(error); return false; }
-      status_ = "Starting recording..."; path_ = path; pending_ = {}; }
+      status_ = "Starting recording..."; path_ = path; pending_ = {};encoder_.clear(); }
+    tap(memoryOnly);
     remainingSeconds_ = -1;
     running_ = true; busy_ = true; dropped_ = 0; repeated_ = 0;
-    worker_ = std::thread([this, config, width, height, fps, path,extraAudioTracks] {
+    worker_ = std::thread([this, config, width, height, fps, path,extraAudioTracks,mode,memoryOnly] {
         const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         auto setStatus = [this](const QString &text) { std::lock_guard lock(mutex_); status_ = text; };
         video::VideoEncoder encoder;
@@ -41,18 +44,28 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
         settings.bitrate = width*height >= 1920*1080 && fps > 30 ? 24000 : 12000;
         settings.minBitrate = settings.bitrate; settings.maxBitrate = settings.bitrate;
         settings.gopSize = fps*2;
+        if(mode!="auto") {
+            settings.explicitEncoderSelection=true;
+            settings.preferredHardware=mode=="qsv"?video::HardwareEncoder::QuickSync:
+                mode=="amf"?video::HardwareEncoder::AMF:mode=="nvenc"?video::HardwareEncoder::NVENC:video::HardwareEncoder::None;
+        }
         if (!encoder.initialize(settings)) {
             setStatus("Recording encoder could not start."); running_ = false;
         } else {
+            { std::lock_guard lock(mutex_); encoder_=QString::fromStdString(encoder.activeEncoderName()); }
             output::MediaConfig media; media.width = width; media.height = height; media.fps = fps;
             media.audioTrackNames.push_back("Program");
             for (const auto &name : extraAudioTracks) media.audioTrackNames.push_back(name.toStdString());
             media.ffmpegPath = video::VideoEncoder::resolveFfmpegPath("");
-            std::atomic<bool> keyframe{true};
-            auto session = std::make_shared<output::Session>(config, media, [&keyframe] { keyframe = true; });
-            if (!session->start()) { setStatus(QString::fromStdString(session->status().message)); running_ = false; }
+            // Recording has one fresh encoder and no late joiners. A second
+            // request from the asynchronously starting muxer would restart
+            // external QSV/NVENC after the first pictures have already arrived.
+            auto session = std::make_shared<output::Session>(config, media, [] {});
+            if (!memoryOnly && !session->start()) { setStatus(QString::fromStdString(session->status().message)); running_ = false; }
             else {
-                session_.store(session); setStatus("Recording: "+QFileInfo(path).fileName());
+                if(!memoryOnly)session_.store(session);
+                encoder.requestKeyframe();
+                setStatus(memoryOnly ? "Buffering" : "Recording: "+QFileInfo(path).fileName());
                 auto diskCheck = std::chrono::steady_clock::now();
                 auto lastEncoded = diskCheck;
                 bool wroteVideo = false;
@@ -83,7 +96,7 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                     const auto timestamp = app::outputFrameTimestamp100ns(nextFrame);
                     detail::ImageTrace::instance().record("record-write", image);
                     if (session->status().state == output::State::Error) { setStatus(QString::fromStdString(session->status().message)); running_ = false; break; }
-                    if (std::chrono::steady_clock::now()-diskCheck > std::chrono::seconds(2)) {
+                    if (!memoryOnly && std::chrono::steady_clock::now()-diskCheck > std::chrono::seconds(2)) {
                         diskCheck = std::chrono::steady_clock::now();
                         // Query the actual destination directory. QStorageInfo
                         // can resolve a UNC submount to its share's parent volume
@@ -100,13 +113,13 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                     if (image.isNull()) continue;
                     video::CapturedFrame frame; frame.width = image.width(); frame.height = image.height();
                     frame.stride = image.bytesPerLine(); frame.timestamp = timestamp; frame.opaque = !image.hasAlphaChannel();
-                    if (keyframe.exchange(false)) encoder.requestKeyframe();
                     video::EncodedPacket packet;
                     if (encoder.encodeView(frame, {image.constBits(), size_t(image.sizeInBytes())}, packet)) {
                         lastEncoded = std::chrono::steady_clock::now(); wroteVideo = true;
                         webrtc::EncodedVideoPacket out; out.data = std::move(packet.data);
                         out.pts = packet.sourceTimestamp; out.isKeyframe = packet.isKeyframe;
-                        if (!session->sendVideo(out, width, height)) ++dropped_;
+                        if (auto buffer=replay_.load())buffer->picture(out.data,out.pts,out.isKeyframe);
+                        if (!memoryOnly && !session->sendVideo(out, width, height)) ++dropped_;
                     } else if (std::chrono::steady_clock::now()-lastEncoded > std::chrono::seconds(10)) {
                         setStatus("Recording stopped: video encoder stopped producing frames."); running_ = false;
                     }
@@ -121,7 +134,7 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
             encoder.shutdown();
         }
         if (SUCCEEDED(apartment)) CoUninitialize();
-        busy_ = false;
+        tap({});busy_ = false;
     });
     return true;
 }
@@ -141,6 +154,7 @@ void ProgramRecorder::submit(const QImage &image, int64_t timestamp) {
     wake_.notify_one();
 }
 void ProgramRecorder::audio(const std::vector<float> &samples, int64_t timestamp, int track) {
+    if(track==0 && running_)if(auto buffer=replay_.load())buffer->sound(samples,timestamp);
     if (auto session = session_.load(); running_ && session && session->wantsAudio()) session->sendPcm(samples, timestamp,track);
 }
 }

@@ -56,6 +56,12 @@ Click **GO LIVE** once. Open **Destinations** to see per-server progress and ret
 
 For automation, pass `second_url` and optionally `second_credential` with `output.configure`. Check `output.destinations` in state. Use `output.destination` with `index` 1 or 2 and `enabled` true or false during the stream.
 
+## Check recording and streaming together
+
+In **Setup → Compare encoders**, the app records a short moving sample with sound for each candidate. When at least two different hardware encoders pass, it runs the two highest-ranked hardware candidates together at streaming and recording bitrates. **Use both GPUs** is available only if the simultaneous recordings pass. **Use recommendation** changes just the stream. Both RTMP destinations still share one stream encoder. Program recording and Replay can use the second one. This is an optional session choice. Rehearse under your expected game and guest load before a show.
+
+Open **Health** in the toolbar or Tools to inspect frame delivery, drops, encoder failures, queues and retries. Also check recording time and available disk, replay and source errors. Use **Manage destinations** for individual RTMP feeds.
+
 ## Publishing recovery
 
 WHIP uses WebRTC media negotiation; it has no universal error-correction percentage. Desktop Studio offers recovery automatically and uses the mechanisms accepted by the destination. **Output settings > Advanced** exposes the following controls; stop publishing before changing them. Output profiles remember them.
