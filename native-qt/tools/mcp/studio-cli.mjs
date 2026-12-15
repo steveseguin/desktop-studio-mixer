@@ -17,7 +17,7 @@ async function main() {
     'studio-cli.mjs launch [--headless | --gui] [--executable path] [--show path.mixer.json] [--discovery new-path]',
     'studio-cli.mjs [--discovery path] status | schema | sources cameras|windows|spout|audio-inputs',
     'studio-cli.mjs [--discovery path] command <JSON> OR command --file request.json OR command --stdin',
-    'studio-cli.mjs [--discovery path] screenshot program|preview|window --out new-file.png [--width 1280]',
+    'studio-cli.mjs [--discovery path] screenshot program|preview|setup|window --out new-file.png [--width 1280]',
     'studio-cli.mjs [--discovery path] quit'
   ], notes:'Node.js 22+. Launch defaults to windowless. The app keeps running after this CLI exits. Commands are JSON and errors exit nonzero. Keep discovery files private.'};
   if(command==='launch') {
@@ -50,7 +50,7 @@ async function main() {
   }
   if(command==='screenshot') {
     const out=option('out'), width=option('width');
-    if(!out || args.length!==1)throw new Error('Supply program, preview, or window and --out new-file.png.');
+    if(!out || args.length!==1)throw new Error('Supply program, preview, setup, or window and --out new-file.png.');
     return screenshot(target,{target:args[0],...(width?{max_width:Number(width)}:{})},out);
   }
   if(command==='quit' && !args.length)return request(target,'/commands',{command:'quit'});

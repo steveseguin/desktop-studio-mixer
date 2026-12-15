@@ -548,6 +548,29 @@
       "properties":{"command":{"const":"record.encoder"},"mode":{"type":"string","enum":["auto","nvenc","qsv","amf","software"]}},
       "required":["command","mode"]
     },
+    "record.tracks": {
+      "description": "Replace the show's saved recording tracks while stopped. Pass both arrays. Empty arrays select Program only. Separate sources can be recorded off-screen.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "record.tracks" },
+        "audioSources": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+        "isoSources": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 64 } }
+      },
+      "required": ["command", "audioSources", "isoSources"]
+    },
+    "record.rehearse": {
+      "description": "Record ten seconds privately to a new absolute MKV. Stops automatically, including after MCP disconnects. Program only unless includeShowTracks is true. Stop all outputs first. Wait for recording.idle and check program_failed and separate_videos.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "record.rehearse" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "includeShowTracks": { "type": "boolean" },
+        "acknowledgePractice": { "type": "boolean" }
+      },
+      "required": ["command", "path"]
+    },
     "record.start": {
       "description": "Start independent Program recording to a new absolute .mkv path. Never overwrite. Optional audioSources adds named tracks in Program MKV; isoSources creates separate source MKVs alongside it. Off-screen sources record; mute, On air, backstage and private break still protect audio. Backstage/private break hide ISO video.",
       "type": "object",
@@ -1331,6 +1354,7 @@
         "enum": [
           "program",
           "preview",
+          "setup",
           "window"
         ]
       },

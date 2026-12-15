@@ -276,6 +276,8 @@ credentials in command history. The live schema describes exact fields and limit
 | `media.set` | Pause, seek, loop, restart and restart when entering Program |
 | `canvas.set` | Resolution/frame-rate preset and CPU/GPU compositor |
 | `local.set` | Isolated Spout/virtual-camera producers and per-user camera registration |
+| `record.tracks` | Save both recording source lists with the current show while recording is stopped |
+| `record.rehearse` | Record ten seconds to a new MKV, optionally including the saved tracks |
 | `record.start/stop` | Program MKV with optional named audio tracks and separate source MKVs |
 | `record.encoder` | Choose `mode` for Program recording and replay for the session. Use `auto`, `nvenc`, `qsv`, `amf` or `software` while both are stopped |
 | `replay.set` | Set `enabled` and optionally `seconds` (15, 30 or 60). Enabling with practice chat requires `acknowledgePractice` |
@@ -341,6 +343,22 @@ includes pictures replaced before the encoder took its first input. Subtract
 `recording.startup_replaced_frames` to match the drop count in Health.
 `recording.repeated_frames` counts recording slots that reused the last picture.
 
+To prepare a private rehearsal, inspect `studio://recording`. The lists
+`configured_audio_sources` and `configured_iso_sources` are the show's saved
+choices. To change them use `desktop_studio_record_tracks` with both
+`audioSources` and `isoSources`. Empty lists clear the selections. Regular
+recordings inherit these defaults, and one-off overrides leave them intact.
+
+With publishing, local outputs, guest returns, recording and replay off, use
+`desktop_studio_record_rehearse` with a new absolute MKV `path`. Program
+is always recorded. Set `includeShowTracks` to true only if the operator
+also wants the saved tracks, including any off-screen sources. Practice
+comments still require `acknowledgePractice`. Studio stops all writers after
+about ten seconds of Program video even if the client disconnects. Use
+`record.stop` to end early. For automatic completion, allow 25000 ms for
+`recording.idle` after startup. Check the duration and each separate video's
+`saved` flag. A short file can indicate an early stop or a stalled encoder.
+
 After starting a recording, wait for `recording.started`. Studio checks for
 encoded video and a nonempty Program file. If the writer fails, the wait
 returns the recorder error. After stopping, wait for `recording.idle` and
@@ -360,8 +378,10 @@ file may have only part of the original content. Check the copy before
 archiving the MKV. Successful export clears the corresponding recovery
 entry. A failed export keeps the entry and the original file for retry.
 
-Screenshots capture Program, Preview, or the app's widget tree, without OS desktop
-capture. Program includes transitions without editing handles. Hidden canvases
+Screenshots capture Program, Preview, Setup or the app's widget tree without
+OS desktop capture. Target `setup` renders a fresh read-only view with the
+show's track options and rehearsal progress. It leaves the dialog closed
+and does not reflect unsaved selections in an open dialog. Program includes transitions without editing handles. Hidden canvases
 refresh on demand. Width is bounded to 160–3840 pixels (default 1280), with one
 request per 200 ms. Wait for the current screenshot response before requesting
 another. Studio captures the current picture on the UI thread, then resizes and

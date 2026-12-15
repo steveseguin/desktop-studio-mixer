@@ -363,6 +363,7 @@ struct MixerWidget::Impl {
     QComboBox *recordEncoder=nullptr;
     QElapsedTimer recordClock, liveClock;
     QStringList lastAudioNames;
+    bool rehearsalTake = false;
     QString lastOutputError;
     QPushButton *destinations = nullptr;
     struct RecordingPlan {
@@ -645,30 +646,35 @@ struct MixerWidget::Impl {
         const auto error=exportRecording(input,output.endsWith(".mp4",Qt::CaseInsensitive)?output:output+".mp4");
         if (!error.isEmpty()) message(error);
     }
+    QString prepareTracks(const QStringList &audioIds, const QStringList &isoIds, RecordingPlan &plan, QStringList &names) {
+        if (audioIds.size() > 16 || isoIds.size() > 4) return "Choose at most 16 separate audio tracks and four separate video recordings.";
+        for (const auto &id : audioIds) {
+            auto item = source(id); int channel=-1;
+            if (!item) for (const auto &candidate:sources) if (candidate->inputChannels==6)
+                for (int n=0;n<6;++n) if (candidate->channelKey(n)==id) { item=candidate;channel=n; }
+            if (!item || !item->hasAudio() || plan.audioIds.contains(id)) return "Choose unique existing audio sources or input channels.";
+            plan.audioIds.append(id);plan.audioRoutes.push_back({item->id,channel});
+            names.append(channel<0 ? item->name : item->name+QString(" - Input %1").arg(channel+1));
+        }
+        for (const auto &id : isoIds) {
+            auto item = source(id); if (!item || !item->hasVideo()) return "Choose existing video sources for separate recordings.";
+            if (std::any_of(plan.isos.begin(),plan.isos.end(),[&](const auto &iso) { return iso.id == id; })) return "Choose each video source once.";
+            QSize size; { std::lock_guard lock(item->imageMutex); size = item->image.size(); }
+            if (size.isEmpty()) size = QSize(Width,Height);
+            size = QSize(std::max(2,size.width()/2*2),std::max(2,size.height()/2*2));
+            plan.isos.push_back({id,std::make_shared<ProgramRecorder>(),size});
+        }
+        return {};
+    }
     QString startRecording(const QString &path, const QStringList &audioIds, const QStringList &isoIds) {
         if (recordingBusy()) return "Recording is already active or finalizing.";
-        if (audioIds.size() > 16 || isoIds.size() > 4) return "Choose at most 16 separate audio tracks and four separate video recordings.";
         output::Config config;
         config.protocol = output::Protocol::Recording;
         config.url = path.toStdString();
         if (const auto error = output::validateConfig(config); !error.empty()) return QString::fromStdString(error);
         auto plan = std::make_shared<RecordingPlan>(); QStringList names;
-        for (const auto &id : audioIds) {
-            auto item = source(id); int channel=-1;
-            if (!item) for (const auto &candidate:sources) if (candidate->inputChannels==6)
-                for (int n=0;n<6;++n) if (candidate->channelKey(n)==id) { item=candidate;channel=n; }
-            if (!item || !item->hasAudio() || plan->audioIds.contains(id)) return "Choose unique existing audio sources or input channels.";
-            plan->audioIds.append(id);plan->audioRoutes.push_back({item->id,channel});
-            names.append(channel<0 ? item->name : item->name+QString(" - Input %1").arg(channel+1));
-        }
-        for (const auto &id : isoIds) {
-            auto item = source(id); if (!item || !item->hasVideo()) return "Choose existing video sources for separate recordings.";
-            if (std::any_of(plan->isos.begin(),plan->isos.end(),[&](const auto &iso) { return iso.id == id; })) return "Choose each video source once.";
-            QSize size; { std::lock_guard lock(item->imageMutex); size = item->image.size(); }
-            if (size.isEmpty()) size = QSize(Width,Height);
-            size = QSize(std::max(2,size.width()/2*2),std::max(2,size.height()/2*2));
-            plan->isos.push_back({id,std::make_shared<ProgramRecorder>(),size});
-        }
+        const auto trackError = prepareTracks(audioIds, isoIds, *plan, names);
+        if (!trackError.isEmpty()) return trackError;
         auto isoPath = [&](const QString &id) { return QFileInfo(path).absoluteDir().filePath(QFileInfo(path).completeBaseName()+"-source-"+id+".mkv"); };
         for (const auto &iso : plan->isos) if (QFileInfo::exists(isoPath(iso.id))) return "A separate source recording already exists. Choose a new recording name.";
         finishRecordingRecovery();
@@ -683,6 +689,7 @@ struct MixerWidget::Impl {
             recordingRecovery.writersStopped(paths, paths);
             return recorder.status();
         }
+        rehearsalTake = false;
         recordClock.restart();
         lastAudioNames=names;
         currentRecordingPaths=paths;updateRecoveryUi();
@@ -2989,7 +2996,48 @@ struct MixerWidget::Impl {
         plan.scenes.append(scene);
         appendLayouts(std::move(plan),projectPath,labels);
     }
-    void showSetup() {
+    QString startRehearsal(const QString &path, bool includeTracks) {
+        if (setupBusy()) return studioText("Stop recording, replay, streaming, guest returns and local outputs to rehearse privately.");
+        const auto error = includeTracks ? startRecording(path, recordAudioSources, recordIsoSources)
+                                         : startRecording(path, {}, {});
+        if (!error.isEmpty()) return error;
+        rehearsalTake = true;
+        // The show owns the timer. Closing Setup or disconnecting MCP must
+        // not leave any writer running, or stop a subsequent recording.
+        auto *watch = new QTimer(q);
+        QObject::connect(watch, &QTimer::timeout, q, [this,watch,plan=recordingPlan.load()] {
+            if (recordingPlan.load() != plan || !recordingBusy()) { watch->deleteLater(); return; }
+            if (!recorder.active() || recorder.durationMs() >= 10000 || recordClock.elapsed() > 25000) {
+                stopRecording();
+                watch->deleteLater();
+            }
+        });
+        watch->start(100);
+        return {};
+    }
+    QString rehearsalStatus() {
+        if (recordingBusy()) {
+            if (!recorder.active()) return studioText("Finishing rehearsal…");
+            if (recorder.durationMs() == 0) return studioText("Starting recording…");
+            return studioText("Rehearsal · %1 of 10 seconds").arg(recorder.durationMs()/1000);
+        }
+        if (!recorder.saved()) return recorder.status();
+        const auto plan = recordingPlan.load();
+        QStringList failed;
+        for (const auto &iso : plan->isos) {
+            if (iso.recorder->saved()) continue;
+            const auto item = source(iso.id);
+            failed.append((item ? item->name : iso.id)+" · "+iso.recorder->status());
+        }
+        if (!failed.isEmpty()) return studioText("Program saved. Check separate videos.")+"\n"+failed.join("\n");
+        QStringList summary{studioText("Saved %1").arg(durationLabel(recorder.durationMs()))};
+        summary << (plan->audioIds.isEmpty() ? studioText("Program audio")
+                                             : studioText("%1 audio tracks").arg(plan->audioIds.size()+1));
+        if (!plan->isos.empty())
+            summary << (plan->isos.size()==1 ? studioText("1 separate video") : studioText("%1 separate videos").arg(plan->isos.size()));
+        return summary.join(" · ");
+    }
+    void showSetup(QImage *snapshot=nullptr) {
         QDialog dialog(q);dialog.setWindowTitle(studioText("Studio setup"));
         auto *outer=new QVBoxLayout(&dialog);
         auto *scroll=new QScrollArea(&dialog);
@@ -3026,11 +3074,32 @@ struct MixerWidget::Impl {
         title->setStyleSheet("font-size:18px;font-weight:600;");
         QString directory=QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
         if(!QDir(directory).exists()) directory=QFileInfo(projectPath).absolutePath();
+        auto *tracksRow=new QHBoxLayout;box->addLayout(tracksRow);
+        auto *programOnly=new QLabel(studioText("Program only. Choose tracks to include other sources."),&dialog);
+        programOnly->setWordWrap(true);
+        tracksRow->addWidget(programOnly,1);
+        auto *includeTracks=new QCheckBox(&dialog);
+        includeTracks->setObjectName("setupIncludeTracks");
+        includeTracks->setToolTip(studioText("Selected sources may record even when off-screen. Each separate video uses another encoder."));
+        tracksRow->addWidget(includeTracks,1);
+        auto *tracks=button("Recording tracks...","setupTracks",tracksRow,&dialog);
+        QObject::connect(tracks,&QPushButton::clicked,&dialog,[&]{recordingOptions();});
+        auto *trackWarning=note(box,studioText("Selected sources can be recorded off-screen. Each separate video uses another encoder."));
         auto *disk=note(box,{});
         auto *row=new QHBoxLayout;box->addLayout(row);
         auto *folder=button("Choose folder","setupFolder",row,&dialog);
         auto *record=button("Record 10 seconds","setupRehearse",row,&dialog);
+        auto *stop=button("Stop rehearsal","setupStopRehearsal",row,&dialog);
+        QObject::connect(stop,&QPushButton::clicked,&dialog,[this]{
+            if (rehearsalTake && recordingActive()) stopRecording();
+        });
         auto *review=button("Last recording","setupReview",row,&dialog);
+        auto *progress=new QProgressBar(&dialog);
+        progress->setRange(0,10000);
+        progress->setTextVisible(false);
+        progress->setAccessibleName(studioText("Rehearsal progress"));
+        progress->setMaximumHeight(10);
+        box->addWidget(progress);
         auto *feedback=note(box,{});feedback->setObjectName("setupFeedback");
         box->addStretch(1);
         auto *close=new QDialogButtonBox(QDialogButtonBox::Close);outer->addWidget(close);
@@ -3047,7 +3116,7 @@ struct MixerWidget::Impl {
         const auto updateDisk=[&]{
             const QStorageInfo storage(directory);
             writable=QFileInfo(directory).isWritable() && storage.bytesAvailable()>256LL*1024*1024;
-            disk->setText(studioText("Saves ten seconds of Program to %1 · %2 GB free").arg(QDir::toNativeSeparators(directory))
+            disk->setText(studioText("Next rehearsal · %1 · %2 GB free").arg(QDir::toNativeSeparators(directory))
                 .arg(std::max<qint64>(0,storage.bytesAvailable())/1073741824.0,0,'f',1)
                 +(writable?QString():studioText("\nChoose a writable folder with at least 256 MB free.")));
         };
@@ -3056,30 +3125,44 @@ struct MixerWidget::Impl {
             const auto path=QFileDialog::getExistingDirectory(&dialog,studioText("Rehearsal folder"),directory);
             if(!path.isEmpty()) {directory=path;updateDisk();}
         });
-        QString rehearsal;
+        QString startError;
         QObject::connect(record,&QPushButton::clicked,&dialog,[&]{
             updateDisk();
             if(setupBusy() || !writable || !chatPanel->confirmPracticeOutput()) return;
             const auto name=QString("Studio rehearsal %1-%2.mkv").arg(QDateTime::currentDateTime().toString("yyyyMMdd-hhmmss"),newId().left(6));
-            const auto path=QDir(directory).filePath(name);
-            const auto error=startRecording(path,{},{});
-            if(!error.isEmpty()){feedback->setText(error);return;}
-            rehearsal=path;
-            // Owned by the workspace, so closing setup cannot leave it running.
-            auto *watch=new QTimer(q);watch->setInterval(100);
-            QObject::connect(watch,&QTimer::timeout,q,[this,watch,path] {
-                if (recorder.path()!=path || !recorder.active()) {watch->deleteLater();return;}
-                if(recorder.durationMs()>=10000 || recordClock.elapsed()>25000) {
-                    recorder.requestStop();watch->deleteLater();
-                }
-            });
-            watch->start();
+            startError=startRehearsal(QDir(directory).filePath(name),includeTracks->isChecked());
+            feedback->setText(startError);
         });
         QTimer timer;
         const auto update=[&] {
             const bool busy=setupBusy();
             add->setEnabled(!busy);open->setEnabled(!busy);
             compare->setEnabled(!busy); record->setEnabled(!busy && writable);
+            const bool configured=!recordAudioSources.isEmpty() || !recordIsoSources.isEmpty();
+            const bool rehearsing=rehearsalTake && recordingBusy();
+            programOnly->setVisible(!configured);
+            includeTracks->setVisible(configured);
+            if (!configured) includeTracks->setChecked(false);
+            includeTracks->setEnabled(!busy && configured);
+            QStringList extras;
+            if (!recordAudioSources.isEmpty())
+                extras << (recordAudioSources.size()==1 ? studioText("1 extra audio track") : studioText("%1 extra audio tracks").arg(recordAudioSources.size()));
+            if (!recordIsoSources.isEmpty())
+                extras << (recordIsoSources.size()==1 ? studioText("1 separate video") : studioText("%1 separate videos").arg(recordIsoSources.size()));
+            includeTracks->setText(studioText("Include %1").arg(extras.join(" + ")));
+            if (rehearsing) {
+                const auto plan=recordingPlan.load();
+                includeTracks->setChecked(!plan->isos.empty() || !plan->audioIds.isEmpty());
+                progress->setValue(int(std::min<int64_t>(recorder.durationMs(),10000)));
+            }
+            trackWarning->setVisible(configured && includeTracks->isChecked());
+            disk->setVisible(!rehearsing);
+            progress->setVisible(rehearsing);
+            stop->setVisible(rehearsing);
+            stop->setEnabled(recordingActive());
+            record->setVisible(!rehearsing);
+            tracks->setEnabled(!busy);
+            folder->setEnabled(!busy);
             review->setEnabled(!recordingBusy() && !recordingRecovery.lastPath().isEmpty());
             about->setText(choice->currentIndex()==3 ? studioText("Adds a placeholder and changes the whole show to portrait if needed. Existing scenes share the canvas.")
                 : studioText("Adds editable placeholders. No devices open until you choose a source."));
@@ -3118,12 +3201,26 @@ struct MixerWidget::Impl {
             details<<studioText("Output · ")+q->property("destination").toString()+"  "+q->property("destinationCheck").toString();
             if(!lastOutputError.isEmpty()) details<<studioText("Last output error · ")+lastOutputError.left(150);
             checks->setText(details.join("\n"));
-            if(!rehearsal.isEmpty() && recorder.path()==rehearsal)
-                feedback->setText(recordingBusy()?studioText("Rehearsal · ")+durationLabel(recorder.durationMs())+"   "+recorder.status():recorder.status());
-            else if(busy) feedback->setText(studioText("Stop recording, replay, streaming, guest returns and local outputs to rehearse privately."));
+            if (rehearsalTake && (rehearsing || (!busy && startError.isEmpty()))) {
+                const auto path=QDir::toNativeSeparators(recorder.path());
+                feedback->setText(rehearsalStatus()+"\n"+feedback->fontMetrics().elidedText(path,Qt::ElideMiddle,580));
+                feedback->setToolTip(path);
+            }
+            else if (busy) feedback->setText(studioText("Stop recording, replay, streaming, guest returns and local outputs to rehearse privately."));
+            else feedback->setText(startError);
         };
         QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(200);update();
-        dialog.resize(600,500);dialog.exec();
+        dialog.resize(660,540);
+        if (snapshot) {
+            // Render a fresh read-only view. Never enter a modal event loop
+            // or activate a native window while the operator is elsewhere.
+            dialog.grab(QRect(0,0,1,1));
+            QCoreApplication::sendPostedEvents(scroll, QEvent::LayoutRequest);
+            QCoreApplication::sendPostedEvents(scroll, QEvent::MetaCall);
+            *snapshot=dialog.grab().toImage();
+            return;
+        }
+        dialog.exec();
     }
     void showSlots() {
         QDialog dialog(q);dialog.setWindowTitle(studioText("Guests and slots"));
@@ -3927,6 +4024,7 @@ struct MixerWidget::Impl {
         if (lease.path.compare(projectPath, Qt::CaseInsensitive) != 0) {
             recorder.clearResult();
             lastAudioNames.clear();
+            rehearsalTake = false;
             recordingPlan.store(std::make_shared<const RecordingPlan>());
             if (!exportProcess) {
                 exportState = "idle";
@@ -4093,6 +4191,11 @@ QSize MixerWidget::canvasSize() const { return {impl_->Width, impl_->Height}; }
 int MixerWidget::canvasFrameRate() const { return impl_->canvasFps; }
 QImage MixerWidget::captureCanvas(const QString &target) {
     auto &i = *impl_;
+    if (target == "setup") {
+        QImage image;
+        i.showSetup(&image);
+        return image;
+    }
     if (target == "preview") return i.compose(i.preview(), 0);
     // Commands may change scene/format before the next output timer fires.
     // Compose current state without advancing that timer or submitting an extra
@@ -4168,7 +4271,7 @@ QJsonObject MixerWidget::controlState() const {
         audioChoices.append(QJsonObject{{"id",s->id},{"name",s->name},{"source",s->id},{"input",0}});
         if (s->inputChannels==6) for (int n=0;n<6;++n) audioChoices.append(QJsonObject{{"id",s->channelKey(n)},{"name",s->name+QString(" - Input %1").arg(n+1)},{"source",s->id},{"input",n+1}});
     }
-    for (const auto &iso : i.recordingPlan.load()->isos) isoRecordings.append(QJsonObject{{"source",iso.id},{"active",iso.recorder->active()},{"busy",iso.recorder->busy()},{"status",iso.recorder->status()},{"path",iso.recorder->path()}});
+    for (const auto &iso : i.recordingPlan.load()->isos) isoRecordings.append(QJsonObject{{"source",iso.id},{"saved",iso.recorder->saved()},{"active",iso.recorder->active()},{"busy",iso.recorder->busy()},{"status",iso.recorder->status()},{"path",iso.recorder->path()}});
     for (int n = 0; n < i.monitorDevice->count(); ++n) monitorDevices.append(QJsonObject{
         {"id", i.monitorDevice->itemData(n, Qt::UserRole+1).toString()}, {"name", i.monitorDevice->itemText(n)}, {"available", i.monitorDevice->itemData(n).toInt() >= -1}});
     return {{"scenes", scenes}, {"sources", sources}, {"preview", i.preview().id}, {"program", i.program.id}, {"chat",i.chatPanel->state()},
@@ -4188,6 +4291,8 @@ QJsonObject MixerWidget::controlState() const {
             {"last_path",i.recordingRecovery.lastPath()}, {"recovery_pending",QJsonArray::fromStringList(i.pendingRecovery())},
             {"export_state",i.exportState}, {"export_path",i.exportPath},
             {"duration_ms",qint64(i.recorder.durationMs())},{"startup_replaced_frames",qint64(i.recorder.startupReplaced())},
+            {"rehearsal",i.rehearsalTake}, {"configured_audio_sources",QJsonArray::fromStringList(i.recordAudioSources)},
+            {"configured_iso_sources",QJsonArray::fromStringList(i.recordIsoSources)},
             {"audio_sources",QJsonArray::fromStringList(i.recordingPlan.load()->audioIds)}, {"audio_choices",audioChoices}, {"separate_videos",isoRecordings},
             {"status", programStatus}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}}},
         {"monitor", QJsonObject{{"enabled", i.monitorEnable->isChecked()}, {"device", i.monitorDevice->currentData(Qt::UserRole+1).toString()}, {"gain", i.monitorGain.load()}, {"refreshing", i.monitorDevicesRefreshing}, {"devices", monitorDevices}}},
@@ -4422,15 +4527,27 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
         const auto index=i.recordEncoder->findData(c["mode"].toString());
         if(index<0 || i.recordingBusy() || i.replayArmed)return fail("Stop recording and replay first. Choose a supported encoder.");
         i.recordEncoder->setCurrentIndex(index);
-    } else if (command == "record.start") {
+    } else if (command == "record.tracks") {
+        if (i.recordingBusy()) return fail("Stop recording before changing its tracks.");
+        const auto audio = c["audioSources"].toVariant().toStringList();
+        const auto video = c["isoSources"].toVariant().toStringList();
+        Impl::RecordingPlan plan;
+        QStringList names;
+        const auto error = i.prepareTracks(audio, video, plan, names);
+        if (!error.isEmpty()) return fail(error);
+        i.recordAudioSources=audio;
+        i.recordIsoSources=video;
+        i.changed();
+    } else if (command == "record.start" || command == "record.rehearse") {
         if (i.chatPanel->engine.settings.practice && !c["acknowledgePractice"].toBool()) return fail("Pretend comments will be recorded. Set acknowledgePractice to true to continue.");
         const QString path = c["path"].toString();
         if (i.recordingBusy()) return fail("Recording is already active or finalizing");
         if (!QFileInfo(path).isAbsolute() || !path.endsWith(".mkv", Qt::CaseInsensitive) || QFileInfo::exists(path)) return fail("Use a new absolute .mkv path");
-        QStringList audioIds = i.recordAudioSources,isoIds = i.recordIsoSources;
-        if (c.contains("audioSources")) { audioIds.clear(); for (const auto &id : c["audioSources"].toArray()) audioIds.append(id.toString()); }
-        if (c.contains("isoSources")) { isoIds.clear(); for (const auto &id : c["isoSources"].toArray()) isoIds.append(id.toString()); }
-        const auto error = i.startRecording(path,audioIds,isoIds); if (!error.isEmpty()) return fail(error);
+        const auto error = command == "record.rehearse"
+            ? i.startRehearsal(path, c["includeShowTracks"].toBool())
+            : i.startRecording(path, c.contains("audioSources") ? c["audioSources"].toVariant().toStringList() : i.recordAudioSources,
+                               c.contains("isoSources") ? c["isoSources"].toVariant().toStringList() : i.recordIsoSources);
+        if (!error.isEmpty()) return fail(error);
     } else if (command == "record.stop") {
         i.stopRecording();
     } else if (command == "show.collect") {

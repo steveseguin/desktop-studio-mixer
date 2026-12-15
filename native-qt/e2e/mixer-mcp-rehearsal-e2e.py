@@ -280,6 +280,71 @@ def record():
         assert frames[180:240].std() < 25
     assert isolated[180:240].max() < 5, 'Separate video leaked during break'
     print('PASS replay, separate video, both audio tracks, private break and recovery', flush=True)
+    rehearsal(media)
+
+
+def rehearsal(media):
+    # Recording choices persist with the show. Rehearsal must still require
+    # explicit consent to capture sources the audience cannot currently see.
+    current = call('status')['program']
+    tracks = dict(audioSources=[media], isoSources=[media])
+    empty = dict(audioSources=[], isoSources=[])
+    call('record.tracks', **tracks)
+    reject('record.tracks', audioSources=[], isoSources=['missing'])
+    reject('record.tracks', audioSources=[media, media], isoSources=[])
+    reject('record.tracks', audioSources=[])
+    project = report / 'tracks.mixer.json'
+    call('show.save', path=str(project))
+    call('record.tracks', **empty)
+    call('show.open', path=str(project), activate=True)
+    call('workspace.set', mode='single')
+    call('scene.select', id=current)
+    frame(media)
+    rec = call('status')['recording']
+    assert rec['configured_audio_sources'] == rec['configured_iso_sources'] == [media]
+    studio.screenshot('setup', 1024).save(report / 'setup-before.png')
+
+    path = report / 'program-only.mkv'
+    call('replay.set', enabled=True)
+    reject('record.rehearse', path=str(path))
+    call('replay.set', enabled=False)
+    call('chat.practice.set', enabled=True)
+    reject('record.rehearse', path=str(path))
+    assert not path.exists()
+    call('record.rehearse', path=str(path), acknowledgePractice=True)
+    rec = wait('recording.started')['recording']
+    assert rec['rehearsal'] and not rec['audio_sources'] and not rec['separate_videos']
+    reject('record.tracks', **empty)
+    call('record.stop')
+    assert not wait('recording.idle')['recording']['program_failed']
+    assert not list(report.glob('program-only-source-*.mkv'))
+    call('chat.practice.set', enabled=False)
+
+    output = report / 'rehearsal.mkv'
+    call('media.set', id=media, restart=True)
+    call('record.rehearse', path=str(output), includeShowTracks=True)
+    started = wait('recording.started')
+    assert not started['output']['active'] and started['recording']['audio_sources'] == [media]
+    reject('record.rehearse', path=str(report / 'duplicate.mkv'))
+    studio.screenshot('setup', 1024).save(report / 'setup-recording.png')
+    done = wait('recording.idle')
+    rec = done['recording']
+    assert not done['output']['active'] and not rec['program_failed'] and rec['rehearsal']
+    assert 10000 <= rec['duration_ms'] < 11000 and not rec['recovery_pending'], rec
+    iso, = rec['separate_videos']
+    assert iso['saved'] and iso['source'] == media, iso
+    studio.screenshot('setup', 1024).save(report / 'setup-saved.png')
+    for file, tracks in [(output, 2), (Path(iso['path']), 1)]:
+        frames = video(file)
+        assert len(frames) > 500 and len(np.unique(frames[::20], axis=0)) > 20, file
+        for index in range(tracks):
+            raw = ffmpeg('-i', file, '-map', f'0:a:{index}', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-')
+            samples = np.frombuffer(raw, dtype=np.float32)
+            assert len(samples) > 8*48000
+            for second in (1, 7):
+                part = samples[second*48000:(second+1)*48000]
+                assert np.argmax(abs(np.fft.rfft(part))) == 731 and np.std(part) > .02
+    print('PASS saved tracks, Program-only default, timed rehearsal and decoded extra tracks', flush=True)
 
 
 if __name__ == '__main__':

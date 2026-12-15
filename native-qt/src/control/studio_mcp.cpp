@@ -301,7 +301,7 @@ QMap<QString, Tool> catalog() {
         [](Studio &s, const Object &args) { return jsonResult(s.request("/sources/" + args["kind"].toString())); }});
     auto screenshot = studioSchema()["screenshot"].toObject();
     screenshot.remove("required"); // Default target is Program.
-    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview or the Studio window without showing or focusing it.",
+    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview, Setup (fresh read-only view) or the Studio window without showing or focusing it.",
         screenshot, true, [](Studio &s, Object args) {
             if (!args.contains("target")) args["target"] = "program";
             const auto image = s.request("/studio/screenshot", args);
@@ -364,9 +364,10 @@ const QMap<QString, Prompt> prompts{
         "Read Studio status and inspect Preview and Program. Review source errors, audio meters, muted tracks, "
         "practice chat, private break, recording space and destination health. List any issues. Do not change the show."}},
     {"rehearse", {"Plan and verify a private recording.",
-        "Confirm the intended show and a new recording path with me. Inspect sources, then record a short rehearsal "
-        "without publishing. Wait for recording.started, inspect Program, stop and wait for recording.idle. "
-        "Report the file, duration, dropped frames and any errors. Leave existing recordings alone."}},
+        "Inspect Setup and the configured recording tracks. Confirm the show, new MKV path and any extra tracks with me. "
+        "Use desktop_studio_record_rehearse without publishing. Wait for recording.started, inspect Program, "
+        "then wait up to 25000 ms for recording.idle. Report the files, duration, dropped frames and any errors. "
+        "Leave existing recordings alone."}},
     {"review_scene", {"Compare the staged scene with Program.",
         "Check the workspace mode and compare Preview and Program screenshots. Review framing, crops, overlays "
         "and legibility. Explain the effect of a take and wait for my approval before switching."}}
