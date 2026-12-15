@@ -78,10 +78,16 @@ Use **Chat → Social Stream Lite...** for a scrolling feed. With existing chann
 
 1. Choose **Open Lite** and connect your channels in the private Lite window. **Open in browser** uses your usual browser for sign-ins that need it. Capture each channel once to avoid duplicate messages.
 2. Under **Chat overlay**, choose **Copy link**. Paste the link into Desktop Studio and choose **Add overlay**. Lite generates a private `https://socialstream.ninja/dock.html` link with a session and display options. The show saves that link. Keep show files and backups private.
-3. **Lite chat** starts unchecked in Sources. Enable it in Preview, send a test message from Lite and confirm it appears over the picture. Test messages are visible to viewers if the overlay is on Program. Position the layer and take the scene when ready.
-4. Keep Lite running while the overlay is in use. Closing the built-in window parks it. Use **Stop Lite** to end that capture, or close the external browser tab if using the browser. Reopen Lite when starting the next show and check that the session still matches. Adding an overlay does not import Lite messages into the native comment list.
+3. **Lite chat** starts unchecked in Sources. With **Preview & Take** on, check the source in Preview and send a test message from Lite. Position the layer and take the scene when ready. With **Preview & Take** off, checking the box shows the feed immediately, including test messages.
+4. Keep Lite running while the overlay is in use. Closing the built-in window parks it. Select **Lite chat → Open / Invite** to return to it. Use **Stop Lite** in setup to end that capture, or close the external browser tab if using the browser. Reopen Lite when starting the next show and check that the session still matches.
 
-For featured messages through an existing full Social Stream Ninja setup, use **Chat → Advanced → Connect an existing Social Stream setup**.
+## Social Stream Ninja
+
+Choose **Chat → Social Stream Ninja...** or, if you already have channels, **Chat → Advanced → Connect an existing Social Stream setup**. Enter your session ID for featured messages, or paste an overlay URL. Choose **Add overlay**. The private link is saved with the show.
+
+Select **Chat overlay → Open / Invite** to open the private Ninja dock for your session. Click a message to feature it. The new source starts unchecked. Enable it in Sources and check the result in Preview before taking the scene. In single-output mode, checking it changes Program immediately. Clear the featured message from the dock, or uncheck the source to hide the whole overlay.
+
+Both integrations add scene sources. To save, filter and feature individual comments in Desktop Studio’s built-in queue, add channels directly in **Chat**. The **Comments** checkbox controls that queue’s featured card across scenes.
 
 ## Guests, phones, and chat
 
@@ -122,7 +128,7 @@ New browser sources default to opaque video at up to 30 fps. Enable **Transparen
 - **Accounts → Sign out of all chat accounts...** asks before clearing saved cookies and site storage for every chat platform. Channels and shows are preserved. Keep a channel connected to make this action available. Removing a channel does not sign out its account.
 - **Thanks** shows gifts, donations and new membership events, with amounts and membership details in the private preview and output. An ordinary subscriber's badge alone does not put a comment in Thanks. TikTok gift-streak updates replace the existing row and retain its saved state; incoming updates never put themselves on screen. This is a text presentation of support events, not gift animations or a way to send/purchase gifts. Live gift delivery remains platform-dependent and unqualified.
 - Replies are not available in this milestone. Missing, damaged or stale chat files display **Chat is unavailable**; video production remains usable. A missing channel says **We could not find that channel. Check the link.** Quiet chat alone does not trigger an error. Only one Studio window owns chat for a data folder; another window explains how to return to the owner. If chat uses too many resources, Studio restarts chat and keeps output running.
-- **Advanced → Connect an existing Social Stream setup** retains the earlier session ID / overlay URL path. Select that source and choose **Open / Invite** to open its dock. The link retains `server`, `server2`, `server3`, and `localserver`.
+- [Social Stream Ninja](#social-stream-ninja) supports existing sessions and overlay URLs. The private dock retains `server`, `server2`, `server3`, and `localserver`.
 - Browser sources also accept existing VDO.Ninja viewing URLs. **Open / Invite** provides browser interaction.
 
 **Guest Program return** sends guests the Program picture and mix-minus audio: their own voice is removed, other admitted guests remain audible even off-screen, and unadmitted backstage sources are excluded. Muting a guest also silences them in other guests' returns. Each invitation offers **No return**, **Audio return only**, or **Program video and mix-minus audio**. Changing that choice updates the link; reopen the new link on a connected device. Guests default to video/audio return; wireless cameras default to none to save resources. The choice and master return switch are saved with new shows. Existing shows retain their previous invite mode. Each connected video return currently uses a separate encoder; more guests increase resource use. Recreate invitations made before 0.5.0 to use Program return.

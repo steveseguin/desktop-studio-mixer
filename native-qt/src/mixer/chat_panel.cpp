@@ -257,10 +257,15 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
     liteButton->setToolTip(studioText("Connect more chat sources and add a scrolling overlay."));
     setup->insertWidget(setup->count()-1,liteButton);
     connect(liteButton,&QPushButton::clicked,this,[this]{if(lite)lite();});
+    auto *socialButton=new QPushButton(studioText("Social Stream Ninja..."),this);
+    socialButton->setObjectName("socialStreamNinja");
+    socialButton->setToolTip(studioText("Connect an existing Social Stream setup"));
+    setup->insertWidget(setup->count()-1,socialButton);
+    connect(socialButton,&QPushButton::clicked,this,[this]{if(advanced)advanced();});
     connect(practice_,&QPushButton::clicked,this,[this]{practice(!engine.settings.practice);});
     auto advanced=new QToolButton(this);advanced->setAccessibleName(studioText("Advanced"));advanced->setToolTip(studioText("Chat settings, practice and comment position"));advanced->setIcon(studioIcon(StudioIcon::Settings));advanced->setPopupMode(QToolButton::InstantPopup);auto menu=new QMenu(advanced);advanced->setMenu(menu);connections->addWidget(advanced);advanced->setAutoRaise(true);
     practiceAction_=menu->addAction(studioText("Try it with pretend chat"),this,[this]{practice(!engine.settings.practice);});
-    menu->addAction(studioText("Connect an existing Social Stream setup"),this,[this]{if(this->advanced)this->advanced();});
+    menu->addAction(studioText("Connect an existing Social Stream setup"),socialButton,&QPushButton::click);
     menu->addAction(studioText("Social Stream Lite..."),liteButton,&QPushButton::click);
     menu->addAction(studioText("Comments layer position"),this,[this]{
         QDialog dialog(this);dialog.setWindowTitle(studioText("Comments layer position"));QFormLayout form(&dialog);QDoubleSpinBox values[4];
@@ -393,7 +398,10 @@ void ChatPanel::refresh() {
         frameReceivedMs_=showClock_.elapsed();token_=waitingToken_;waitingToken_.clear();onAir_=requested_;requested_={};image_=engine.image();pinned_=false;remainingMs_=10000;clock_.restart();jump();
     }
     if(!waitingToken_.isEmpty()&&!engine.health["error"].toString().isEmpty()){waitingToken_.clear();requested_={};}
-    new_->setVisible(engine.model.paused());new_->setText(engine.model.pendingCount()>0?studioText("%1 new comments").arg(engine.model.pendingCount()):studioText("Back to live"));new_->setAccessibleName(studioText("Back to live"));
+    const int pending=engine.model.pendingCount();
+    new_->setVisible(engine.model.paused());
+    new_->setText(pending==1 ? studioText("1 new comment") : pending>1 ? studioText("%1 new comments").arg(pending) : studioText("Back to live"));
+    new_->setAccessibleName(studioText("Back to live"));
     const auto m=engine.model.message(selected_);tray_->setVisible(!m.isEmpty());const bool newPreview=card_->message["id"]!=m["id"];card_->message=m;card_->style=layer.style;card_->fitContent();card_->update();
     if(newPreview)previewScroll_->verticalScrollBar()->setValue(0);
     const auto support=chatSupportLabel(m);const auto previewText=m["chatname"].toString()+"\n"+(support.isEmpty()?QString():support+"\n")+m["chatmessage"].toString();previewScroll_->setAccessibleDescription(previewText);card_->setAccessibleName(previewText);card_->setToolTip(previewText);

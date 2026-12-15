@@ -12,6 +12,7 @@ profile=Path(os.environ.get('VIDEO_MIXER_DATA_DIR') or Path(os.environ['LOCALAPP
 show=show_path
 session='mixerqa'+uuid.uuid4().hex[:20]
 window.child_window(title='Studio',control_type='TabItem').click_input()
+window.maximize()
 studio_mode()
 scene('Break');press('takeScene')
 remove_sources(('Chat overlay',))
@@ -19,6 +20,8 @@ scene('Opening'); press('takeScene')
 connect_social_stream(session)
 time.sleep(3); press('interactSource'); time.sleep(3)
 data=json.loads(show.read_text()); source=next(s for s in data['sources'] if s['kind']=='chat')
+layers=[l for scene_data in data['scenes'] for l in scene_data['layers'] if l['source']==source['id']]
+assert len(layers)==1 and not layers[0]['visible'], 'New chat overlay must start unchecked'
 def page_for(pw,id,part):
     try: safe_id=str(uuid.UUID(id))
     except ValueError: safe_id=hashlib.sha256(id.encode()).hexdigest()
@@ -49,6 +52,12 @@ try:
         # Park the dock, then take the actual featured browser source into Program.
         dock.keyboard.press('Escape')
         window.set_focus(); before=control('programCanvas').capture_as_image()
+        row=next(x for x in control('mixerSources').descendants(control_type='ListItem') if 'Chat overlay' in x.window_text())
+        row.select()
+        row.set_focus()
+        row.click_input(coords=(11,row.rectangle().height()//2))
+        time.sleep(.5)
+        assert before.tobytes()==control('programCanvas').capture_as_image().tobytes(), 'Checking Preview changed Program'
         press('takeScene'); time.sleep(2); after=control('programCanvas').capture_as_image()
         from PIL import ImageChops
         assert ImageChops.difference(before.convert('RGB'),after.convert('RGB')).getbbox(),'Overlay did not reach Program'

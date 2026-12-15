@@ -31,6 +31,7 @@ try:
     owned.append(psutil.Process(target['pid']))
     window=Application(backend='uia').connect(process=target['pid']).window(title='Desktop Studio - Powered by VDO.Ninja')
     window.wait('ready',timeout=15)
+    window.maximize()
     command('workspace.set',mode='single')
     control('socialStreamLite',window).invoke()
     dialog=window.child_window(title='Social Stream Lite',control_type='Window')
@@ -57,8 +58,11 @@ try:
         hidden=image('program','hidden.png')
         window.set_focus()
         row=next(x for x in window.descendants(control_type='ListItem') if 'Lite chat' in x.window_text())
-        sources=control('mixerSources',window)
-        sources.capture_as_image().save(report/'sources.png')
+        # Qt can give a row and its owner the same AutomationId.
+        # Focus the actual row after returning from the private Lite window.
+        row.select()
+        row.set_focus()
+        row.parent().capture_as_image().save(report/'sources.png')
         row.click_input(coords=(11,row.rectangle().height()//2))
         until(lambda:state()['sources'][0]['on_program'],'Overlay on Program')
         time.sleep(5)

@@ -122,7 +122,7 @@ def connect_social_stream(session):
     click_menu_item('Connect an existing Social Stream setup')
     prompt = window.child_window(title='Social Stream Ninja', control_type='Window')
     prompt.child_window(control_type='Edit').set_edit_text(session)
-    prompt.child_window(title='OK', control_type='Button').click_input()
+    control('addSocialOverlay',prompt).click_input()
     prompt.wait_not('visible')
 
 

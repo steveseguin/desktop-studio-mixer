@@ -424,6 +424,7 @@ struct MixerWidget::Impl {
     QSplitter *panels = nullptr;
     QPushButton *takeButton = nullptr, *fadeButton = nullptr;
     QPointer<BrowserSource> chatDock;
+    QString chatDockSource;
     QPointer<BrowserSource> liteDock;
     ChatPanel *chatPanel = nullptr;
     QDockWidget *nativeChatDock = nullptr;
@@ -1114,8 +1115,8 @@ struct MixerWidget::Impl {
         chatPanel = new ChatPanel(chatScroll);chatPanel->setMinimumWidth(280);chatScroll->setWidget(chatPanel);nativeChatDock->setWidget(chatScroll);
         QObject::connect(qApp,&QApplication::focusChanged,chatScroll,[chatScroll](QWidget *,QWidget *focused){if(focused&&chatScroll->isAncestorOf(focused)){chatScroll->ensureWidgetVisible(focused,0,4);QTimer::singleShot(0,chatScroll,[chatScroll,target=QPointer<QWidget>(focused)]{if(target)chatScroll->ensureWidgetVisible(target,0,4);});}});
         split->setStretchFactor(0,1);split->setStretchFactor(1,0);
-        chatPanel->advanced = [this]{addChat();};
-        chatPanel->lite = [this]{setupLite();};
+        chatPanel->advanced = [this]{setupSocialStream(false);};
+        chatPanel->lite = [this]{setupSocialStream(true);};
         chatPanel->changed = [this]{changed();};
         chatPanel->outputActive = [this]{return core->isLive()||recordingBusy()||replayArmed||(spoutOutput&&spoutOutput->isChecked())||(virtualCamera&&virtualCamera->isChecked());};
         auto *toolbar = new QHBoxLayout;
@@ -1604,18 +1605,7 @@ struct MixerWidget::Impl {
         QObject::connect(interact, &QPushButton::clicked, q, [this] {
             auto item = source(selectedSource); if (!item) return;
             if (!item->invite.isEmpty()) showInvite(item);
-            else if (item->kind == "chat" && QUrlQuery(QUrl(item->locator)).hasQueryItem("session")) {
-                QUrl dock("https://socialstream.ninja/dock.html");
-                QUrlQuery query;
-                const QUrlQuery overlayQuery(QUrl(item->locator));
-                for (const auto &key : {"session", "password", "server", "server2", "server3", "localserver", "localserverport"})
-                    if (overlayQuery.hasQueryItem(key)) query.addQueryItem(key, overlayQuery.queryItemValue(key, QUrl::FullyEncoded));
-                dock.setQuery(query);
-                delete chatDock.data();
-                chatDock = new BrowserSource("chat-dock", dock, false);
-                chatDock->setWindowTitle("Desktop Studio - Social Stream chat dock");
-                chatDock->interact();
-            }
+            else if (item->kind == "chat") openChatSource(item);
             else if (item->browser) item->browser->interact();
             else message(item->error.isEmpty() ? item->name : item->error);
         });
@@ -2581,6 +2571,10 @@ struct MixerWidget::Impl {
     }
 
     void stopSource(const std::shared_ptr<Source> &item) {
+        if (chatDockSource == item->id) {
+            delete chatDock.data();
+            chatDockSource.clear();
+        }
         item->audioActive = false;
         ++item->cameraGeneration;
         *item->captureValid = false; item->starting = false;
@@ -2752,91 +2746,145 @@ struct MixerWidget::Impl {
         QObject::connect(inspect, &QPushButton::clicked, &dialog, [item] { if (item->browser) item->browser->interact(); });
         QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept); dialog.exec();
     }
-    void setupLite() {
+    void openChatSource(const std::shared_ptr<Source> &item) {
+        const QUrl overlay(item->locator);
+        const QUrlQuery params(overlay);
+        if (overlay.host() != "socialstream.ninja" || params.queryItemValue("session").isEmpty()) {
+            // A custom overlay owns its own controls and session.
+            if (item->browser) item->browser->interact();
+            return;
+        }
+        if (overlay.path() == "/dock.html" && params.hasQueryItem("litetest")) {
+            if (liteDock) liteDock->interact();
+            else setupSocialStream(true);
+            return;
+        }
+        // Parked docks retain the operator's messages and scroll position.
+        if (!chatDock || chatDockSource != item->id) {
+            QUrl dock("https://socialstream.ninja/dock.html");
+            QUrlQuery query;
+            for (const auto &key : {"session", "password", "server", "server2", "server3", "localserver", "localserverport"})
+                if (params.hasQueryItem(key)) query.addQueryItem(key, params.queryItemValue(key, QUrl::FullyEncoded));
+            dock.setQuery(query);
+            delete chatDock.data();
+            chatDockSource = item->id;
+            chatDock = new BrowserSource("chat-dock", dock, false);
+            chatDock->setWindowTitle(studioText("Desktop Studio - Social Stream chat dock"));
+            QObject::connect(chatDock,&BrowserSource::errorOccurred,q,[this](const QString &error){ message(error); });
+            QObject::connect(chatDock,&BrowserSource::restartRequired,chatDock,&QObject::deleteLater);
+        }
+        chatDock->interact();
+    }
+
+    void setupSocialStream(bool lite) {
         QDialog dialog(q);
-        dialog.setWindowTitle(studioText("Social Stream Lite"));
+        dialog.setWindowTitle(lite ? studioText("Social Stream Lite") : studioText("Social Stream Ninja"));
         auto *layout = new QVBoxLayout(&dialog);
-        auto *help = new QLabel(studioText("1. Open Lite and connect your channels. Keep Lite running to receive messages.\n\n2. In Chat overlay, choose Copy link. Paste the link below."),&dialog);
+        auto *help = new QLabel(lite
+            ? studioText("Open Lite and keep it running. Under Chat overlay, choose Copy link and paste it below.")
+            : studioText("Enter your Social Stream session ID for featured messages, or paste an overlay URL."), &dialog);
         help->setWordWrap(true);
         layout->addWidget(help);
-        auto *actions = new QHBoxLayout;
-        layout->addLayout(actions);
-        auto *open = button("Open Lite","openLite",actions,&dialog);
-        auto *external = button("Open in browser","externalLite",actions,&dialog);
-        external->setToolTip(studioText("Use your usual browser if a platform requires sign-in there."));
-        auto *stop = button("Stop Lite","stopLite",actions,&dialog);
-        stop->setEnabled(liteDock);
-        QObject::connect(open,&QPushButton::clicked,&dialog,[this,stop] {
-            if (!liteDock) {
-                // This is an operator window. Never feed setup or sign-in pages to Program.
-                liteDock = new BrowserSource("social-stream-lite",QUrl("https://socialstream.ninja/lite/?view=dock"),false);
-                liteDock->setWindowTitle(studioText("Desktop Studio - Social Stream Lite"));
-                QObject::connect(liteDock,&BrowserSource::errorOccurred,q,[this](const QString &error){ message(error); });
-                QObject::connect(liteDock,&BrowserSource::restartRequired,liteDock,&QObject::deleteLater);
-            }
-            stop->setEnabled(true);
-            liteDock->interact();
-        });
-        QObject::connect(external,&QPushButton::clicked,&dialog,[] { QDesktopServices::openUrl(QUrl("https://socialstream.ninja/lite/")); });
-        QObject::connect(stop,&QPushButton::clicked,&dialog,[this,stop] { delete liteDock.data(); stop->setEnabled(false); });
+        if (lite) {
+            auto *actions = new QHBoxLayout;
+            layout->addLayout(actions);
+            auto *open = button("Open Lite","openLite",actions,&dialog);
+            auto *external = button("Open in browser","externalLite",actions,&dialog);
+            external->setToolTip(studioText("Use your usual browser if a platform requires sign-in there."));
+            auto *stop = button("Stop Lite","stopLite",actions,&dialog);
+            stop->setEnabled(liteDock);
+            QObject::connect(open,&QPushButton::clicked,&dialog,[this,stop] {
+                if (!liteDock) {
+                    // This is an operator window. Never feed setup or sign-in pages to Program.
+                    liteDock = new BrowserSource("social-stream-lite",QUrl("https://socialstream.ninja/lite/?view=dock"),false);
+                    liteDock->setWindowTitle(studioText("Desktop Studio - Social Stream Lite"));
+                    QObject::connect(liteDock,&BrowserSource::errorOccurred,q,[this](const QString &error){ message(error); });
+                    QObject::connect(liteDock,&BrowserSource::restartRequired,liteDock,&QObject::deleteLater);
+                }
+                stop->setEnabled(true);
+                liteDock->interact();
+            });
+            QObject::connect(external,&QPushButton::clicked,&dialog,[] { QDesktopServices::openUrl(QUrl("https://socialstream.ninja/lite/")); });
+            QObject::connect(stop,&QPushButton::clicked,&dialog,[this,stop] { delete liteDock.data(); stop->setEnabled(false); });
+        }
         auto *link = new QLineEdit(&dialog);
-        link->setObjectName("liteOverlayLink");
-        link->setAccessibleName(studioText("Chat overlay link"));
-        link->setPlaceholderText("https://socialstream.ninja/dock.html?session=...");
+        link->setObjectName(lite ? "liteOverlayLink" : "socialOverlayLink");
+        link->setPlaceholderText(lite ? studioText("Chat overlay link") : studioText("Session ID or overlay URL"));
+        link->setAccessibleName(link->placeholderText());
         link->setMaxLength(16384);
         layout->addWidget(link);
-        auto *feedback = new QLabel(studioText("The overlay starts hidden. Check it in Sources when ready. Show files store this private link."),&dialog);
+        if (!lite) {
+            auto *next = new QLabel(studioText("After adding a session, choose Open / Invite to feature a message."), &dialog);
+            next->setWordWrap(true);
+            layout->addWidget(next);
+        }
+        auto *notice = new QLabel(studioText("Starts hidden. The show file saves this private link."), &dialog);
+        notice->setWordWrap(true);
+        layout->addWidget(notice);
+        auto *feedback = new QLabel(&dialog);
         feedback->setWordWrap(true);
+        feedback->hide();
         layout->addWidget(feedback);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+        buttons->button(QDialogButtonBox::Close)->setText(studioText("Close"));
         auto *add = buttons->addButton(studioText("Add overlay"),QDialogButtonBox::AcceptRole);
-        add->setObjectName("addLiteOverlay");
+        add->setObjectName(lite ? "addLiteOverlay" : "addSocialOverlay");
         add->setDefault(true);
+        add->setEnabled(false);
         layout->addWidget(buttons);
+        QObject::connect(link,&QLineEdit::textChanged,&dialog,[=](const QString &text) {
+            feedback->hide();
+            add->setEnabled(!text.trimmed().isEmpty());
+        });
         QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         QObject::connect(add,&QPushButton::clicked,&dialog,[&] {
-            const QUrl url(link->text().trimmed(),QUrl::StrictMode);
-            const auto session = QUrlQuery(url).queryItemValue("session");
-            if (!url.isValid() || url.scheme()!="https" || url.host()!="socialstream.ninja" ||
-                !url.userInfo().isEmpty() || url.port(443)!=443 || url.path()!="/dock.html" || session.trimmed().isEmpty()) {
-                feedback->setText(studioText("Use Copy link under Chat overlay in Lite. The link must include a session."));
-                return;
-            }
-            for (const auto &source : sources) {
-                if (source->kind=="chat" && QUrl(source->locator)==url) {
-                    feedback->setText(studioText("This overlay is already in Sources. Check it in the scene where you want it."));
-                    return;
+            const auto fail = [&](const QString &text) {
+                feedback->setText(text);
+                feedback->show();
+                link->setFocus();
+                link->selectAll();
+            };
+            const auto value = link->text().trimmed();
+            QUrl url(value,QUrl::StrictMode);
+            if (lite) {
+                if (!url.isValid() || url.scheme()!="https" || url.host()!="socialstream.ninja" ||
+                    !url.userInfo().isEmpty() || url.port(443)!=443 || url.path()!="/dock.html" ||
+                    QUrlQuery(url).queryItemValue("session").trimmed().isEmpty()) {
+                    return fail(studioText("Use Copy link under Chat overlay in Lite. The link must include a session."));
                 }
+            } else if (!webUrl(value)) {
+                if (value.isEmpty() || value.size()>128 || value.contains('/') || value.contains('?') ||
+                    value.contains('&') || value.contains('#') || value.contains(' ') || value.contains(':'))
+                    return fail(studioText("Enter a session ID or a complete HTTP or HTTPS overlay URL."));
+                url = QUrl("https://socialstream.ninja/featured.html");
+                QUrlQuery query;
+                query.addQueryItem("session",value);
+                url.setQuery(query);
+            } else if (url.host()=="socialstream.ninja" && (url.path().isEmpty() || url.path()=="/" ||
+                       url.path()=="/lite" || url.path().startsWith("/lite/") ||
+                       ((url.path()=="/featured.html" || url.path()=="/dock.html") && QUrlQuery(url).queryItemValue("session").trimmed().isEmpty()))) {
+                return fail(studioText("Use an overlay link with a session, or enter your session ID."));
             }
-            if (sources.size()>=32) { feedback->setText(studioText("A show supports up to 32 sources.")); return; }
+            for (const auto &source : sources)
+                if (source->kind=="chat" && QUrl(source->locator)==url)
+                    return fail(studioText("This overlay is already in Sources. Check it in the scene where you want it."));
+            if (sources.size()>=32) return fail(studioText("A show supports up to 32 sources."));
             auto item = std::make_shared<Source>();
-            item->name = studioText("Lite chat");
+            item->name = lite ? studioText("Lite chat") : studioText("Chat overlay");
             item->kind = "chat";
             item->transparent = true;
             item->browserWidth = Width;
             item->browserHeight = Height;
             item->locator = url.toString(QUrl::FullyEncoded);
             appendSource(item,false);
-            message(studioText("Lite chat added. Check it in Sources and send a test message from Lite to verify the overlay."));
+            message(studioMode
+                ? studioText("Overlay hidden. Check it in Sources to preview, then Take to show it on Program.")
+                : studioText("Overlay hidden. Check it in Sources to show it immediately."));
             dialog.accept();
         });
-        dialog.resize(470,270);
+        dialog.resize(470,250);
+        link->setFocus();
         dialog.exec();
-    }
-
-    void addChat() {
-        bool ok; const auto value = QInputDialog::getText(q, "Social Stream Ninja", "Paste your overlay URL, or enter your Social Stream session ID.\nConnect your social platforms in Social Stream Ninja first.", QLineEdit::Normal, {}, &ok).trimmed();
-        if (!ok || value.isEmpty()) return;
-        auto item = std::make_shared<Source>(); item->name = studioText("Chat overlay"); item->kind = "chat";
-        item->transparent = true;
-        if (webUrl(value)) item->locator = value;
-        else {
-            if (value.contains('/') || value.size() > 128) { message("Enter a session ID or a complete http(s) overlay URL."); return; }
-            QUrl url("https://socialstream.ninja/featured.html"); QUrlQuery query; query.addQueryItem("session", value); url.setQuery(query);
-            item->locator = url.toString(QUrl::FullyEncoded);
-        }
-        appendSource(item);
-        message("Chat overlay added. Select it and choose Open / Invite to open the chat dock and feature messages; use Studio mode if you want to stage it before taking it live.");
     }
 
     bool setupBusy() const {
