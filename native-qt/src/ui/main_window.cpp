@@ -1014,7 +1014,8 @@ QJsonObject MainWindow::studioWindowStatus() const {
     const auto state = headless ? "headless" : !isVisible() ? (tray ? "tray" : "hidden")
         : isMinimized() ? "minimized" : isActiveWindow() ? "active" : "background";
     return {{"state", state}, {"visible", isVisible()}, {"minimized", isMinimized()},
-            {"active", isActiveWindow()}, {"tray_icon", tray}};
+            {"active", isActiveWindow()}, {"tray_icon", tray}, {"width",width()}, {"height",height()},
+            {"scale",devicePixelRatioF()}};
 }
 
 QString MainWindow::setStudioWindowState(const QString &state) {
@@ -1133,8 +1134,10 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
     const auto error = validateStudioRequest(request, studioSchema()["commands"].toObject()[command].toObject());
     if (!error.isEmpty()) return fail(error);
     if (command == "window.set") {
+        if (request.contains("width") != request.contains("height")) return fail("Supply both width and height");
         const auto failure = setStudioWindowState(request["state"].toString());
         if (!failure.isEmpty()) return fail(failure);
+        if (request.contains("width")) resize(request["width"].toInt(),request["height"].toInt());
         return {{"ok", true}, {"window", studioWindowStatus()}};
     }
     if (command == "preferences.set") {

@@ -17,6 +17,12 @@ def resource(name):
     return json.loads(entry['text'])
 
 
+def comparable(health):
+    # These two requests can straddle the one-second render-rate refresh.
+    assert 'render_fps' in health and health['render_fps'] >= 0
+    return {k: v for k, v in health.items() if k != 'render_fps'}
+
+
 def large_show():
     call('workspace.set', mode='studio')
     wall = [dict(x=i % 6 * 16, y=i // 6 * 25, w=16, h=25) for i in range(24)]
@@ -47,7 +53,9 @@ def large_show():
                                   creationflags=subprocess.CREATE_NO_WINDOW)
 
         health = invoke('status', '--resource', 'health')
-        assert health.returncode == 0 and json.loads(health.stdout) == {'health': resource('health')}
+        assert health.returncode == 0
+        result = json.loads(health.stdout)
+        assert set(result) == {'health'} and comparable(result['health']) == comparable(resource('health'))
         assert invoke('status', '--resource', 'no-such-resource').returncode != 0
         path = studio.report / 'cli.png'
         result = invoke('screenshot', 'health', '--out', str(path), '--expand-warnings')
@@ -64,6 +72,8 @@ def large_show():
     for key in resources:
         part = resource(key)
         expected = {k: state[k] for k in groups[key]} if key in groups else state[key]
+        if key == 'health':
+            part, expected = comparable(part), comparable(expected)
         assert part == expected, key
     print('PASS large layout, 128 segments and resource parity with full status', flush=True)
 

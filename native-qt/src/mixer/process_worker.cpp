@@ -281,13 +281,19 @@ bool ProcessWorker::start(const QString &kind) {
         s.error = "Could not apply worker resource protection."; return false;
     }
     STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup);
-    SIZE_T bytes = 0; InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+    SIZE_T bytes = 0; InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
     std::vector<unsigned char> storage(bytes);
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes)) return false;
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &bytes)) return false;
     HANDLE handles[]{s.mapping, s.request, s.response, s.mutex, s.mediaReady};
+    // Assign jobs atomically during creation. If the parent dies while a
+    // suspended worker is starting, Windows must already own its cleanup.
+    // The shared browser job is the parent of the per-source job.
+    HANDLE jobs[]{s.browserBudget ? s.browserBudget->job : nullptr, s.job};
     const bool updated = UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        handles, sizeof(handles), nullptr, nullptr);
+        handles, sizeof(handles), nullptr, nullptr) &&
+        UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            s.browserBudget ? jobs : jobs+1, s.browserBudget ? sizeof(jobs) : sizeof(HANDLE), nullptr, nullptr);
     // Native gates/benchmarks use the same built helper as the shipped app.
     const auto program = QDir(QCoreApplication::applicationDirPath()).filePath("desktop-studio.exe");
     const auto executable = program.toStdWString();
@@ -302,12 +308,10 @@ bool ProcessWorker::start(const QString &kind) {
     for (auto handle : handles) SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
     if (!created) { s.error = "Could not launch isolated worker."; return false; }
     s.process = process.hProcess;
-    if (s.browserBudget && !AssignProcessToJobObject(s.browserBudget->job,s.process)) {
-        TerminateProcess(s.process,1); CloseHandle(process.hThread); s.error = "Could not contain the browser in its shared resource budget."; return false;
-    }
-    if (!AssignProcessToJobObject(s.job, s.process)) { TerminateProcess(s.process, 1); CloseHandle(process.hThread); s.error = "Could not isolate worker process."; return false; }
     if (s.browserBudget && !s.browserBudget->add(s.job,s.cpuMaximum)) { TerminateProcess(s.process,1); CloseHandle(process.hThread); s.error = "Could not balance browser resource limits."; return false; }
-    ResumeThread(process.hThread); CloseHandle(process.hThread);
+    const auto resumed = ResumeThread(process.hThread);
+    CloseHandle(process.hThread);
+    if (resumed == DWORD(-1)) { TerminateJobObject(s.job, 1); s.error = "Worker could not resume."; return false; }
     const HANDLE waits[]{s.response, s.process};
     const auto startupWait = WaitForMultipleObjects(2, waits, FALSE, 15000);
     if (startupWait != WAIT_OBJECT_0) { s.error = "Worker did not start."; s.logFailure("startup-wait-failed", startupWait); TerminateJobObject(s.job, 1); return false; }
@@ -790,6 +794,7 @@ int ProcessWorker::run(int argc, char **argv) {
                 }
                 browserCpuAt.restart();
             }
+            state["guestVideo"] = browser->guestVideo();
             state["description"] = browser->captureDescription() + (state["cpuLimitActive"].toBool() ? " / CPU limit active" : "");
         }
         if (output) {

@@ -699,13 +699,15 @@
       ]
     },
     "window.set": {
-      "description": "Change a desktop instance to tray, minimized or visible behind other apps without requesting focus. Headless instances stay windowless.",
+      "description": "Move a desktop instance to the tray, minimize it or show it behind other apps without requesting focus. Optionally set width and height together in logical pixels. Headless instances stay windowless.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "command": {
           "const": "window.set"
         },
+        "width": {"type":"integer","minimum":760,"maximum":3840},
+        "height": {"type":"integer","minimum":520,"maximum":2160},
         "state": {
           "type": "string",
           "enum": [
@@ -727,6 +729,11 @@
       "properties": {
         "command": {
           "const": "workspace.set"
+        },
+        "monitorRate": {
+          "type": "string",
+          "enum": ["auto", "full", "reduced"],
+          "description": "Session-only monitor redraw policy. Reduced caps in-window monitors at 15 fps and slows thumbnails. Does not change Program, recordings or external outputs."
         },
         "mode": {
           "type": "string",
@@ -1387,6 +1394,7 @@
           "preview",
           "setup",
           "rundown",
+          "guests",
           "health",
           "encoders",
           "window"

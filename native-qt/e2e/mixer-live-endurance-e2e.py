@@ -7,6 +7,53 @@ from pathlib import Path
 exec(Path(__file__).with_name('mixer-dual-rtmp-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    server(0)')[0])
 from playwright.sync_api import sync_playwright
 import shutil
+import ctypes
+import win32pdh as pdh
+
+# Keep the private session running without keeping anyone's display on.
+ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+query = pdh.OpenQuery()
+try:
+    engine = pdh.AddCounter(query, r'\GPU Engine(*)\Utilization Percentage')
+except Exception:
+    engine = None
+
+
+def monitor(snapshot, elapsed, previous):
+    cpu, memory = {}, 0
+    for process in [root, *root.children(recursive=True)]:
+        try:
+            cpu[process.pid] = sum(process.cpu_times()[:2])
+            memory += process.memory_info().rss
+        except psutil.NoSuchProcess:
+            continue
+    engines = {}
+    if engine is not None:
+        try:
+            pdh.CollectQueryData(query)
+            usage = pdh.GetFormattedCounterArray(engine, pdh.PDH_FMT_DOUBLE)
+        except Exception:
+            usage = {}  # The first sample has no prior timestamp.
+        for key, percent in usage.items():
+            parts = key.split('_')
+            if len(parts) >= 11 and parts[1].isdigit() and int(parts[1]) in cpu and percent > 0:
+                name = parts[4] + '/' + parts[-1]
+                engines[name] = round(engines.get(name, 0) + percent, 3)
+    stamp = time.monotonic()
+    prior, last = previous
+    used = sum(max(0, t - prior.get(pid, t)) for pid, t in cpu.items())
+    sample = dict(seconds=elapsed, workingMiB=memory // 2**20, gpu=engines,
+                  freeMiB=shutil.disk_usage(report).free // 2**20,
+                  hostCpu=snapshot['system']['cpu_percent'],
+                  cpuPercent=round(100 * used / max(.01, stamp - last) / (os.cpu_count() or 1), 2),
+                  health=snapshot['health'],
+                  guestVideo=[v.get('guest_video') for v in snapshot['sources'] if v['id'] in guests],
+                  recording={k:snapshot['recording'].get(k) for k in
+                             ('duration_ms','dropped_frames','repeated_frames','startup_replaced_frames')})
+    with (report / 'load.jsonl').open('a', encoding='utf-8') as log:
+        print(json.dumps(sample), file=log)
+    return cpu, stamp
+
 
 duration=int(os.environ.get('STUDIO_SOAK_SECONDS','7200'))
 assert duration>=60
@@ -87,6 +134,8 @@ def play():
         wait_for(lambda:state()['replay']['seconds']>2,'Replay')
         start_time=time.monotonic()
         next_checkpoint=0
+        next_sample=0
+        previous=({}, start_time)
         next_loss=min(40,duration//3)
         lastcount=None
         while True:
@@ -100,6 +149,9 @@ def play():
                 wait_for(lambda:all(v['frames']>lastcount[guests.index(v['id'])] for v in state()['sources'] if v['id'] in guests),'Stalled guest video',45)
             lastcount=current
             assert shutil.disk_usage(report).free>2*1024**3,'Low disk space'
+            if elapsed>=next_sample:
+                previous=monitor(s,elapsed,previous)
+                next_sample=elapsed+30
             if elapsed>=next_checkpoint:
                 print('elapsed',elapsed,'seconds,',current,'frames,',local.stat().st_size,'bytes',flush=True)
                 sample={'seconds':elapsed,'guestFrames':current,'bytes':local.stat().st_size,'destinations':destinations(),
@@ -115,6 +167,9 @@ def play():
                 command('chat.show',id=find())
                 wait_for(lambda:command('chat.status')['on_screen'],'Comment')
                 image('program',f'program-{elapsed}.png')
+                if native:
+                    image('guests', f'guests-{elapsed}.png')
+                    image('health', f'health-{elapsed}.png')
                 if elapsed==0 or elapsed>=duration-620:
                     verify(record(0,'primary-'+str(elapsed),4))
                     verify(record(1,'secondary-'+str(elapsed),4))
@@ -136,6 +191,7 @@ def play():
                 next_loss+=1800
                 print('recovery',summary['recoveries'],flush=True)
             browser.contexts[0].pages[0].wait_for_timeout(5000)
+        monitor(state(),elapsed,previous)
         summary['elapsed']=time.monotonic()-start_time
         summary['finalDestinations']=destinations()
         command('output.stop')
@@ -183,6 +239,8 @@ finally:
         for process in readers+servers:
             if process.poll() is None:process.terminate();process.wait(10)
         winreg.CloseKey(settings)
+        pdh.CloseQuery(query)
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
     (report/'summary.json').write_text(json.dumps(summary,indent=2))
     assert (hashlib.sha256(user_show.read_bytes()).hexdigest() if user_show.exists() else None)==original_hash
 if native:

@@ -88,7 +88,9 @@ if ($Package -or $Installer) {
         ($_.Extension -eq '.dll' -and $_.Name -ne 'Qt6Test.dll')
     } | Copy-Item -Destination $packageRoot -Recurse -Force
     $deploy = Join-Path $vcpkgRoot 'installed/x64-windows/tools/Qt6/bin/windeployqt.exe'
-    & $deploy --release --no-translations --no-opengl-sw --compiler-runtime "$packageRoot/desktop-studio.exe"
+    # Ship the app-local CRT below. Asking Qt to deploy it too adds a
+    # redundant machine-wide VC installer to the portable archive.
+    & $deploy --release --no-translations --no-opengl-sw --no-compiler-runtime "$packageRoot/desktop-studio.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Qt packaging failed.' }
     & (Join-Path $PSScriptRoot 'tools/stage-image-codecs.ps1') -VcpkgRoot $vcpkgRoot -PackageRoot $packageRoot
     # The vcpkg Qt JPEG plugin dynamically links libjpeg-turbo. windeployqt
@@ -106,6 +108,9 @@ if ($Package -or $Installer) {
     $crt = Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC143.CRT'
     if (!(Test-Path $crt)) { throw 'Cannot locate the Visual C++ x64 redistributable DLLs.' }
     Copy-Item -Path (Join-Path $crt '*.dll') -Destination $packageRoot -Force
+    foreach ($file in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+        if (!(Test-Path -LiteralPath (Join-Path $packageRoot $file))) { throw "Missing app-local runtime: $file" }
+    }
     Copy-Item (Join-Path $PSScriptRoot '../LICENSE') $packageRoot
     Copy-Item (Join-Path $PSScriptRoot '../README.md') $packageRoot
     Copy-Item (Join-Path $PSScriptRoot 'resources/vdoninja.ico') $packageRoot

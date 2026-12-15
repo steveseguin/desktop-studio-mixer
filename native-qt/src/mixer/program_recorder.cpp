@@ -20,6 +20,17 @@ QString ProgramRecorder::status() const {
     }
     std::lock_guard lock(mutex_); return status_;
 }
+int ProgramRecorder::diskRate(int width,int height,int fps,int extraTracks) {
+    return videoRate(width,height,fps)+defaults::RecordingAacBitrateKbps*(1+extraTracks);
+}
+int64_t ProgramRecorder::freeBytes(const QString &path) {
+    // Query the actual directory so a UNC submount's quota is respected.
+    auto directory = QDir::toNativeSeparators(QFileInfo(path).absolutePath());
+    if (!directory.endsWith('\\')) directory += '\\';
+    ULARGE_INTEGER available{};
+    return GetDiskFreeSpaceExW(directory.toStdWString().c_str(), &available, nullptr, nullptr)
+        ? int64_t(available.QuadPart) : -1;
+}
 bool ProgramRecorder::start(const QString &path, int width, int height, int fps, const QStringList &extraAudioTracks,
                             QString mode,std::shared_ptr<ReplayBuffer> memoryOnly) {
     if (busy_) return false;
@@ -33,7 +44,7 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
       status_ = "Starting recording..."; path_ = path; pending_ = {}; encoder_.clear();
       waitingForFirstFrame_ = true; }
     tap(memoryOnly);
-    remainingSeconds_ = -1;
+    availableBytes_ = -1;
     dropped_ = 0; repeated_ = 0; startupReplaced_ = 0; durationMs_ = 0;
     running_ = true; busy_ = true;
     worker_ = std::thread([this, config, width, height, fps, path,extraAudioTracks,mode,memoryOnly] {
@@ -44,7 +55,7 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
         // Keep the inherited recording bitrate floor; scale for 60 fps and
         // portrait as well as landscape canvases instead of trading quality
         // for a lower CPU reading.
-        settings.bitrate = width*height >= 1920*1080 && fps > 30 ? 24000 : 12000;
+        settings.bitrate = videoRate(width,height,fps);
         settings.minBitrate = settings.bitrate; settings.maxBitrate = settings.bitrate;
         settings.gopSize = fps*2;
         if(mode!="auto") {
@@ -128,15 +139,9 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                     if (session->status().state == output::State::Error) { setStatus(QString::fromStdString(session->status().message)); failed = true; running_ = false; break; }
                     if (!memoryOnly && std::chrono::steady_clock::now()-diskCheck > std::chrono::seconds(2)) {
                         diskCheck = std::chrono::steady_clock::now();
-                        // Query the actual destination directory. QStorageInfo
-                        // can resolve a UNC submount to its share's parent volume
-                        // and miss a full/quota-limited recording destination.
-                        auto directory = QDir::toNativeSeparators(QFileInfo(path).absolutePath());
-                        if (!directory.endsWith('\\')) directory += '\\';
-                        ULARGE_INTEGER available{};
-                        const bool haveSpace = GetDiskFreeSpaceExW(directory.toStdWString().c_str(), &available, nullptr, nullptr);
-                        remainingSeconds_ = haveSpace ? int64_t(available.QuadPart > 128*1024*1024 ? (available.QuadPart-128*1024*1024)*8/(uint64_t(settings.bitrate+256*media.audioTrackNames.size())*1000) : 0) : -1;
-                        if (haveSpace && available.QuadPart < 128*1024*1024) {
+                        const auto available = freeBytes(path);
+                        availableBytes_ = available;
+                        if (available>=0 && available<diskReserve) {
                             setStatus("Recording stopped: less than 128 MB disk space remains."); failed = true; running_ = false; break;
                         }
                     }
@@ -193,7 +198,7 @@ void ProgramRecorder::clearResult() {
     status_.clear();
     path_.clear();
     encoder_.clear();
-    remainingSeconds_ = -1;
+    availableBytes_ = -1;
     dropped_ = 0;
     repeated_ = 0;
     startupReplaced_ = 0;

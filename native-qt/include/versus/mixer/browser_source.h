@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QImage>
+#include <QJsonObject>
 #include <QWidget>
 #include <memory>
 
@@ -17,6 +18,7 @@ public:
     void interact();
     void park();
     QString captureDescription() const;
+    QJsonObject guestVideo() const;
 signals:
     void frameReady(const QImage &image);
     void audioProcessReady(quint32 processId);

@@ -29,6 +29,16 @@ title: Using Desktop Studio
 
 The show saves the list. Changing the list or reopening the show resets the clock and staged segment. Removing a scene removes its entries from the rundown.
 
+## Keep a show running under load
+
+In **Tools > Video**, leave **Studio monitors** on **Automatic** to limit the in-window monitors to 15 fps and slow scene thumbnails when the mixer misses deadlines or the encoders drop frames for two consecutive samples. Eight stable samples restore the full rate. **Up to 15 fps** and **Full frame rate** override automatic pacing for this session. Program, external outputs and recording keep their configured frame rate.
+
+Open **Guests & slots** to see whether the guest player is receiving video. The resolution, recent playback frame rate and dropped frames describe playback on this computer. A silent microphone, an audio-only guest or a network issue may require a separate sound check. **Reconnect** reloads that receiver, briefly interrupting the picture and sound. The guest’s admission and audio choices stay in place.
+
+When Studio becomes very narrow, it folds Chat to give Preview and Program more room. Reopen Chat at any time with the toolbar button.
+
+Recording time estimates use the destination’s free space, a 128 MiB reserve, the target bitrates for Program and each separate video, and every recorded audio track. Variable bitrate, other writers and filesystem overhead can change the time available. After an interrupted recording, use **Recover recording** to export a copy. If a new recording never received data, Studio keeps the preceding recording available.
+
 ## Workspaces and replay
 
 - Choose **Simple** for one panel at a time, **Studio** for the usual controls or **Advanced** for extra live controls. **Podcast** gives audio more room and **Production** widens Sources. On a small screen choose the Scenes, Sources or Audio mixer tab. Check **Tools** for actions that no longer fit across the top.

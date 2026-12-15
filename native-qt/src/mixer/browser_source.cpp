@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <QShortcut>
 #include <QUrl>
+#include <QUrlQuery>
 #include <mutex>
 #include <future>
 #include <thread>
@@ -58,6 +59,32 @@ struct BrowserSource::Impl {
     int messageCount = 0, pcmBytes = 0;
     QTimer timer;
     QTimer rendererHealth;
+    QJsonObject guestVideo;
+    QElapsedTimer guestSample;
+    qint64 guestFrames = -1, guestDrops = 0;
+    int silentSamples = 0;
+    bool seenVideo = false;
+    void updateGuestVideo(const QJsonObject &sample) {
+        const auto frames=sample["frames"].toInteger(-1);
+        const auto drops=sample["drops"].toInteger();
+        const auto elapsed=guestSample.isValid()?guestSample.elapsed():0;
+        guestSample.start();
+        const bool available=sample["active"].toBool();
+        const bool interval=available && elapsed>0 && guestFrames>=0 && frames>=guestFrames;
+        const auto count=interval?frames-guestFrames:0;
+        const bool stalled=interval && frames>0 && !count;
+        if (available && !stalled) {
+            seenVideo=true;
+            silentSamples=0;
+        } else ++silentSamples;
+        guestVideo={{"state",!seenVideo?"waiting":silentSamples>=2?"interrupted":
+                       silentSamples?"checking":"receiving"},
+                    {"width",sample["width"].toInt()},{"height",sample["height"].toInt()},
+                    {"fps",interval?qRound(count*1000.0/elapsed):0},
+                    {"dropped",interval?std::max<qint64>(0,drops-guestDrops):0}};
+        guestFrames=available?frames:-1;
+        guestDrops=drops;
+    }
     QElapsedTimer rendererProbeAt;
     bool rendererProbePending = false;
     unsigned long mutedBrowserPid = 0;
@@ -140,6 +167,7 @@ BrowserSource::BrowserSource(const QString &id, const QUrl &url, bool renderFram
                 if (heartbeat != proxy->heartbeat) { proxy->heartbeat = heartbeat; proxy->seen.restart(); }
                 else if (proxy->seen.isValid() && proxy->seen.elapsed() > 10000) { proxy->worker.terminate(); return; }
                 impl_->captureMode = state["description"].toString("Starting browser");
+                impl_->guestVideo = state["guestVideo"].toObject();
                 const auto error = state["error"].toString();
                 if (error != proxy->error) { proxy->error = error; if (error.isEmpty()) emit recovered(); else emit errorOccurred(error); }
             }
@@ -414,7 +442,8 @@ BrowserSource::BrowserSource(const QString &id, const QUrl &url, bool renderFram
 #ifdef _WIN32
     // A worker heartbeat does not prove the page's renderer is responsive:
     // JavaScript can spin forever while the native host keeps processing events.
-    connect(&impl_->rendererHealth, &QTimer::timeout, this, [this, self] {
+    const bool checkGuest=renderFrames && url.host()=="vdo.ninja" && QUrlQuery(url).hasQueryItem("view");
+    connect(&impl_->rendererHealth, &QTimer::timeout, this, [this, self, checkGuest] {
         if (!impl_->web || impl_->restarting) return;
         if (impl_->rendererProbePending) {
             if (impl_->rendererProbeAt.elapsed() > 10000) {
@@ -425,9 +454,26 @@ BrowserSource::BrowserSource(const QString &id, const QUrl &url, bool renderFram
             return;
         }
         impl_->rendererProbePending = true; impl_->rendererProbeAt.restart();
-        const auto result = impl_->web->ExecuteScript(L"0",
-            Callback<ICoreWebView2ExecuteScriptCompletedHandler>([self](HRESULT, LPCWSTR) -> HRESULT {
-                if (self) self->impl_->rendererProbePending = false;
+        // Reuse the renderer heartbeat. The captured browser can keep
+        // repainting even after its remote video track has gone quiet.
+        static constexpr auto videoProbe=LR"JS((() => {
+            const v=Array.from(document.querySelectorAll('video')).find(video =>
+                video.readyState>=2 && !video.paused && video.videoWidth>0 &&
+                video.srcObject?.getVideoTracks?.().some(track => track.readyState==='live' && !track.muted));
+            if (!v) return {active:false};
+            const quality=v.getVideoPlaybackQuality?.();
+            return {active:true,width:v.videoWidth,height:v.videoHeight,
+                frames:quality?.totalVideoFrames || v.webkitDecodedFrameCount || 0,
+                drops:quality?.droppedVideoFrames || 0};
+        })())JS";
+        const auto result = impl_->web->ExecuteScript(checkGuest ? videoProbe : L"0",
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>([self, checkGuest](HRESULT hr, LPCWSTR raw) -> HRESULT {
+                if (!self) return S_OK;
+                self->impl_->rendererProbePending = false;
+                if (checkGuest && SUCCEEDED(hr) && raw) {
+                    const auto data=QJsonDocument::fromJson(QString::fromWCharArray(raw).toUtf8());
+                    if (data.isObject()) self->impl_->updateGuestVideo(data.object());
+                }
                 return S_OK;
             }).Get());
         if (FAILED(result)) impl_->rendererProbePending = false;
@@ -450,6 +496,7 @@ BrowserSource::~BrowserSource() {
     if (impl_->controller) impl_->controller->Close();
 #endif
 }
+QJsonObject BrowserSource::guestVideo() const { return impl_->guestVideo; }
 QString BrowserSource::captureDescription() const { return impl_->captureMode + (impl_->audioWarning.isEmpty() ? QString() : " / "+impl_->audioWarning); }
 
 void BrowserSource::park() {

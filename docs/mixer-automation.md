@@ -150,7 +150,7 @@ the same executable. The separate Game Capture `server.mjs` is unrelated.
 - To rehearse separately, call `desktop_studio_launch` with a fresh absolute `show` path. This starts a windowless Studio by default. Set `headless` to `false` for a visible window. Omitting `show` uses the current user show. Save the returned discovery path to reconnect. Closing the client leaves the app running. Use `desktop_studio_quit` when finished.
 - Read `desktop_studio_status` to get scene and source IDs. Studio exposes each command as a typed tool. Replace dots with underscores and prefix the command with `desktop_studio_`. For example, `scene.select` becomes `desktop_studio_scene_select`. Pass only the command fields, omitting `command`.
 - Call `desktop_studio_layout_import` with `previewOnly: true` and either an absolute `path` or a `data` string containing layout JSON or a URL. Inspect `slots` and `fits`. Send the same layout with `previewOnly: false` and a `sourceIds` array in slot order. Empty entries create editable titles. The import leaves Program unchanged.
-- In studio mode, select a scene, inspect `desktop_studio_screenshot` with `target` set to `preview`, then take when ready. In single mode, selection changes Program immediately. Screenshot targets include `preview`, `program`, `window`, `setup`, `rundown`, `health` and `encoders`. Each returns a PNG without bringing Studio forward.
+- In studio mode, select a scene, inspect `desktop_studio_screenshot` with `target` set to `preview`, then take when ready. In single mode, selection changes Program immediately. Screenshot targets include `preview`, `program`, `window`, `setup`, `rundown`, `guests`, `health` and `encoders`. Each returns a PNG without bringing Studio forward.
 - Use `desktop_studio_voice_set` for voice leveling (`level`), music ducking (`duck`) or a `source` ID paired with `role` set to `auto`, `voice` or `background`.
 - Use `desktop_studio_wait_for` with a `condition` such as `chat.ready`, `chat.shown`, `recording.started`, `recording.idle`, `export.idle` or `output.live`. It returns the current status. Check the reported outcome after an operation becomes idle. The default wait is 10 seconds and `timeoutMs` accepts 100 to 25000.
 
@@ -171,6 +171,12 @@ Clients that support prompts can use `preflight`, `review_scene` and `rehearse`.
 
 - In Studio mode, call `desktop_studio_rundown_stage` with `{"index":0}` to preview the first segment. Inspect Preview and call `desktop_studio_scene_take` when ready. Read `studio://rundown` for zero-based `current` and `staged` indexes. A value of -1 means none. Negative `remaining_seconds` indicates overtime. A scene change always requires an operator action.
 - Monitor `studio://health` during output. A reconnecting RTMP destination retries automatically. For a failed writer, resolve the reported issue, call `desktop_studio_output_destination` with `{"index":2,"enabled":true}` for the second feed, then verify both destinations are live. Destination indexes start at 1.
+
+The following options are available in 0.10.0.
+
+- Set `workspace.set` field `monitorRate` to `auto`, `reduced` or `full`. Read `studio://health` for `render_fps`, `monitor_policy`, `monitors_reduced` and `monitor_fps_limit`.
+- Check `guest_video` in `studio://sources`. An invited guest reports a state such as `waiting`, `receiving` or `interrupted`. Width, height, fps and playback drops are sampled about every two seconds. Use `guest.set` for admission, `source.reconnect` for an explicit reload, and screenshot target `guests` for the operator panel.
+- Read `studio://recording` for `estimated_kbps`, `available_bytes` and `remaining_seconds_estimate` during recording. The estimate includes separate video and audio tracks. A value of -1 for space or remaining time means unavailable.
 
 ### Rehearsing a show
 
@@ -209,7 +215,7 @@ desktop session, pass a fresh show path and a window state to
 ```
 
 Use `desktop_studio_window_set` with e.g. `{"state":"minimized"}` to move an
-attached desktop session between these states. Recording and output continue.
+attached desktop session between these states. Recording and output continue. Optionally supply both `width` and `height` in logical pixels on `window.set`. Read `window.width`, `window.height` and `window.scale` for the resulting size and scaling factor.
 
 | State | Effect |
 |---|---|

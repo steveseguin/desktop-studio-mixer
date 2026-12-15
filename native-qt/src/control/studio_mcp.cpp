@@ -312,7 +312,7 @@ QMap<QString, Tool> catalog() {
         [](Studio &s, const Object &args) { return jsonResult(s.request("/sources/" + args["kind"].toString())); }});
     auto screenshot = studioSchema()["screenshot"].toObject();
     screenshot.remove("required"); // Default target is Program.
-    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview, Setup, Health, Encoders, Rundown (fresh read-only views) or the Studio window without showing or focusing it.",
+    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview, Setup, Guests, Health, Encoders, Rundown (fresh read-only views) or the Studio window without showing or focusing it.",
         screenshot, true, [](Studio &s, Object args) {
             if (!args.contains("target")) args["target"] = "program";
             const auto image = s.request("/studio/screenshot", args);

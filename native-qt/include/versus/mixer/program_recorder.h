@@ -29,7 +29,11 @@ public:
     bool saved() const { return saved_; }
     QString status() const;
     QString path() const { std::lock_guard lock(mutex_); return path_; }
-    int64_t remainingSeconds() const { return remainingSeconds_; }
+    static constexpr int64_t diskReserve = 128LL*1024*1024;
+    static int videoRate(int width,int height,int fps) { return int64_t(width)*height >= 1920*1080 && fps>30 ? 24000 : 12000; }
+    static int diskRate(int width,int height,int fps,int extraTracks=0);
+    static int64_t freeBytes(const QString &path);
+    int64_t availableBytes() const { return availableBytes_; }
     uint64_t dropped() const { return dropped_; }
     uint64_t startupReplaced() const { return startupReplaced_; }
     int64_t durationMs() const { return durationMs_; }
@@ -40,7 +44,7 @@ private:
     std::atomic<uint64_t> startupReplaced_{0};
     std::atomic<int64_t> durationMs_{0};
     std::atomic<uint64_t> repeated_{0};
-    std::atomic<int64_t> remainingSeconds_{-1};
+    std::atomic<int64_t> availableBytes_{-1};
     std::atomic<std::shared_ptr<output::Session>> session_;
     std::atomic<std::shared_ptr<ReplayBuffer>> replay_;
     QString encoder_;
