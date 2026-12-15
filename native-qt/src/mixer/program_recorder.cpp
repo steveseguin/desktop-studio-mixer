@@ -24,6 +24,7 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                             QString mode,std::shared_ptr<ReplayBuffer> memoryOnly) {
     if (busy_) return false;
     if (worker_.joinable()) worker_.join();
+    saved_ = false;
     output::Config config; config.protocol = output::Protocol::Recording; config.url = path.toStdString();
     config.aacBitrateKbps = defaults::RecordingAacBitrateKbps;
     const auto error = memoryOnly ? std::string() : output::validateConfig(config);
@@ -171,7 +172,10 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                 running_ = false;
                 if (session->status().state == output::State::Error) setStatus(QString::fromStdString(session->status().message));
                 else if (!wroteVideo) setStatus("Recording stopped before any video was captured.");
-                { std::lock_guard lock(mutex_); if (status_.startsWith("Recording:") || status_ == "Finalizing recording...") status_ = "Recording saved: "+QFileInfo(path).fileName(); }
+                else if (!failed && !memoryOnly) {
+                    saved_ = true;
+                    setStatus("Recording saved: "+QFileInfo(path).fileName());
+                }
             }
             encoder.shutdown();
         }
@@ -179,6 +183,21 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
         tap({});busy_ = false;
     });
     return true;
+}
+void ProgramRecorder::clearResult() {
+    // Called on the UI thread only when moving to a different show.
+    if (busy_) return;
+    stop();
+    std::lock_guard lock(mutex_);
+    saved_ = false;
+    status_.clear();
+    path_.clear();
+    encoder_.clear();
+    remainingSeconds_ = -1;
+    dropped_ = 0;
+    repeated_ = 0;
+    startupReplaced_ = 0;
+    durationMs_ = 0;
 }
 void ProgramRecorder::requestStop() {
     if (running_.exchange(false)) { std::lock_guard lock(mutex_); status_ = "Finalizing recording..."; }

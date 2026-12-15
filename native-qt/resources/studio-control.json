@@ -1002,7 +1002,7 @@
       ]
     },
     "record.export": {
-      "description": "Export a completed MKV recording to a new MP4 without re-encoding or changing the original. Poll recording.exporting and export_status.",
+      "description": "Export a stopped MKV or one of recording.recovery_pending to a new MP4. Keeps the original. Wait for export.idle and check recording.export_state for succeeded or failed.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

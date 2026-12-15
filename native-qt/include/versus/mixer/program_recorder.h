@@ -21,10 +21,12 @@ public:
     QString encoder() const { std::lock_guard lock(mutex_);return encoder_; }
     void stop();
     void requestStop();
+    void clearResult();
     bool busy() const { return busy_; }
     void submit(const QImage &image, int64_t timestamp);
     void audio(const std::vector<float> &samples, int64_t timestamp, int track = 0);
     bool active() const { return running_; }
+    bool saved() const { return saved_; }
     QString status() const;
     QString path() const { std::lock_guard lock(mutex_); return path_; }
     int64_t remainingSeconds() const { return remainingSeconds_; }
@@ -33,7 +35,7 @@ public:
     int64_t durationMs() const { return durationMs_; }
     uint64_t repeated() const { return repeated_; }
 private:
-    std::atomic<bool> running_{false}, busy_{false};
+    std::atomic<bool> running_{false}, busy_{false}, saved_{false};
     std::atomic<uint64_t> dropped_{0};
     std::atomic<uint64_t> startupReplaced_{0};
     std::atomic<int64_t> durationMs_{0};

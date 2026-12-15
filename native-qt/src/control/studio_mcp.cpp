@@ -241,8 +241,18 @@ Object waitFor(Studio &studio, const Object &args) {
             if (seconds > replay["length"].toInt()) throw Failure{"Requested seconds exceed the configured replay length."};
             if (replay["seconds"].toDouble() >= seconds) return state;
         }
+        if (condition == "recording.started") {
+            if (recording["program_failed"].toBool())
+                throw Failure{"Program recording failed: " + recording["status"].toString()};
+            if (recording["program_active"].toBool() && recording["duration_ms"].toInteger() > 0) {
+                // The encoder can submit frames before the muxer opens its
+                // destination. Older Studio versions do not expose last_path.
+                if (!recording.contains("last_path")) return state;
+                const QFileInfo file(recording["last_path"].toString());
+                if (file.isFile() && file.size() > 0) return state;
+            }
+        }
         const bool met =
-            (condition == "recording.started" && recording["program_active"].toBool() && recording["duration_ms"].toInteger() > 0) ||
             (condition == "recording.idle" && !recording["busy"].toBool()) ||
             (condition == "export.idle" && !recording["exporting"].toBool()) ||
             (condition == "output.live" && output["live"].toBool()) ||
@@ -282,7 +292,7 @@ QMap<QString, Tool> catalog() {
         input({{"executable",path}, {"show",path}, {"headless", Object{{"type","boolean"}}},
                {"windowState",choice({"tray","minimized","background"})}}), false,
         [](Studio &s, const Object &args) { return jsonResult(s.launch(args)); }});
-    add({"status", "Read window visibility and focus, active show, source IDs, meters, recording, replay, chat and output state.", input(), true,
+    add({"status", "Read window visibility and focus, active show, source IDs, meters, recording and recovery paths, replay, chat and output state.", input(), true,
         [](Studio &s, const Object &) { return jsonResult(s.state()); }});
     add({"schema", "Read the connected app's complete Studio contract. Offline, use studio://schema.", input(), true,
         [](Studio &s, const Object &) { return jsonResult(s.request("/studio/schema")); }});
@@ -297,7 +307,7 @@ QMap<QString, Tool> catalog() {
             const auto image = s.request("/studio/screenshot", args);
             return Object{{"content",Array{Object{{"type","image"},{"mimeType",image["mime_type"]},{"data",image["data"]}}}}};
         }});
-    add({"wait_for", "Wait and return status. source.frame requires a source ID. replay.buffered accepts a minimum seconds count (default 1). Check outcomes after idle. Default timeout is 10 seconds.",
+    add({"wait_for", "Wait and return status. recording.started checks for Program data on disk. source.frame requires a source ID. replay.buffered accepts a minimum seconds count (default 1). Check outcomes after idle. Default timeout is 10 seconds.",
         input({{"condition",choice(conditions)}, {"timeoutMs",Object{{"type","integer"},{"minimum",100},{"maximum",25000}}},
                {"source",Object{{"type","string"},{"minLength",1},{"maxLength",64}}},
                {"seconds",Object{{"type","integer"},{"minimum",1},{"maximum",60}}}}, {"condition"}), true,

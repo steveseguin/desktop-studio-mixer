@@ -12,7 +12,7 @@ namespace versus::mixer {
 // before starting a writer; only retire a path after finalization or export.
 class RecordingRecovery {
     QString journal_;
-    QString last_;
+    QString last_, previousLast_;
     QStringList pending_;
     bool save() const {
         QSaveFile file(journal_);
@@ -22,7 +22,7 @@ class RecordingRecovery {
     }
 public:
     void load(const QString &show) {
-        journal_=show+".recordings.json";last_.clear();pending_.clear();
+        journal_=show+".recordings.json";last_.clear();previousLast_.clear();pending_.clear();
         QFile file(journal_);if (!file.open(QIODevice::ReadOnly) || file.size()>1024*1024) return;
         const auto data=QJsonDocument::fromJson(file.readAll()).object();
         if (data["version"].toInt()!=1) return;
@@ -39,12 +39,31 @@ public:
         const auto previous=pending_;const auto last=last_;
         for (const auto &path:paths) pending_.append(QFileInfo(path).absoluteFilePath());
         pending_.removeDuplicates();last_=QFileInfo(paths.first()).absoluteFilePath();
-        if (save()) return true;
+        if (save()) { previousLast_ = last; return true; }
         pending_=previous;last_=last;return false;
     }
+    void writersStopped(const QStringList &paths, QStringList completed) {
+        // A failed start may never create a file. Offer recovery only for
+        // partial recordings with actual data and keep the last usable take.
+        for (const auto &path : paths) {
+            const QFileInfo file(path);
+            if (file.isFile() && file.size() > 0) continue;
+            if (path == last_) last_ = previousLast_;
+            if (!completed.contains(path)) completed.append(path);
+        }
+        previousLast_.clear();
+        finished(completed);
+    }
     void finished(const QStringList &paths) {
-        for (const auto &path:paths) pending_.removeAll(QFileInfo(path).absoluteFilePath());
-        save(); // A failed update keeps the original journal for another recovery attempt.
+        const auto count = pending_.size();
+        for (const auto &path : paths) {
+            const QFileInfo file(path);
+            pending_.removeIf([&](const QString &entry) {
+                return entry == file.absoluteFilePath() || QFileInfo(entry) == file;
+            });
+        }
+        // Exporting an unrelated file must not create or rewrite the journal.
+        if (pending_.size() != count) save();
     }
     QStringList pending() const {return pending_;}
     QString lastPath() const {return last_;}

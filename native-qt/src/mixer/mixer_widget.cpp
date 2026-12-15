@@ -484,7 +484,7 @@ struct MixerWidget::Impl {
     QString collectionStatus;
     std::shared_ptr<std::atomic<bool>> collectionCancelled = std::make_shared<std::atomic<bool>>(false);
     QPointer<QProcess> exportProcess;
-    QString exportStatus, exportPath;
+    QString exportStatus, exportPath, exportState = "idle";
 
     Impl(MixerWidget *widget, app::VersusApp *appCore) : q(widget), core(appCore) {
         projectPath = showFileAccess().path();
@@ -613,9 +613,13 @@ struct MixerWidget::Impl {
     void stopRecording() {
         recorder.requestStop(); for (const auto &iso : recordingPlan.load()->isos) iso.recorder->requestStop();
     }
+    QStringList pendingRecovery() const {
+        auto pending = recordingRecovery.pending();
+        for (const auto &path : currentRecordingPaths) pending.removeAll(path);
+        return pending;
+    }
     void updateRecoveryUi() {
-        auto pending=recordingRecovery.pending();
-        for (const auto &path:currentRecordingPaths) pending.removeAll(path);
+        const auto pending = pendingRecovery();
         recoveryBanner->setVisible(!pending.isEmpty());
         if (pending.isEmpty()) return;
         recoveryLabel->setText(studioText("A recording may be unfinished:")+" "+QFileInfo(pending.first()).fileName()+
@@ -626,10 +630,12 @@ struct MixerWidget::Impl {
     void finishRecordingRecovery() {
         if (currentRecordingPaths.isEmpty() || recordingBusy()) return;
         QStringList finished;
-        if (recorder.status().startsWith("Recording saved")) finished.append(recorder.path());
+        if (recorder.saved()) finished.append(recorder.path());
         for (const auto &iso:recordingPlan.load()->isos)
-            if (iso.recorder->status().startsWith("Recording saved")) finished.append(iso.recorder->path());
-        recordingRecovery.finished(finished);currentRecordingPaths.clear();updateRecoveryUi();
+            if (iso.recorder->saved()) finished.append(iso.recorder->path());
+        recordingRecovery.writersStopped(currentRecordingPaths, finished);
+        currentRecordingPaths.clear();
+        updateRecoveryUi();
     }
     void exportRecordingDialog(const QString &input) {
         const auto info=QFileInfo(input);auto suggestion=info.absolutePath()+"/"+info.completeBaseName()+".mp4";
@@ -642,6 +648,10 @@ struct MixerWidget::Impl {
     QString startRecording(const QString &path, const QStringList &audioIds, const QStringList &isoIds) {
         if (recordingBusy()) return "Recording is already active or finalizing.";
         if (audioIds.size() > 16 || isoIds.size() > 4) return "Choose at most 16 separate audio tracks and four separate video recordings.";
+        output::Config config;
+        config.protocol = output::Protocol::Recording;
+        config.url = path.toStdString();
+        if (const auto error = output::validateConfig(config); !error.empty()) return QString::fromStdString(error);
         auto plan = std::make_shared<RecordingPlan>(); QStringList names;
         for (const auto &id : audioIds) {
             auto item = source(id); int channel=-1;
@@ -664,14 +674,14 @@ struct MixerWidget::Impl {
         finishRecordingRecovery();
         QStringList paths{QFileInfo(path).absoluteFilePath()};
         for (const auto &iso:plan->isos) paths.append(isoPath(iso.id));
-        const auto previousRecovery=recordingRecovery.pending();
         if (!recordingRecovery.begin(paths)) return "Could not save recording recovery details. Save the show in a writable folder and try again.";
         // Publish the immutable mapping before audio begins. Missing/removed
         // sources retain a silent track instead of changing track identity.
-        recordingPlan.store(plan);
+        const auto previousPlan = recordingPlan.exchange(plan);
         if (!recorder.start(path,Width,Height,canvasFps,names,recordMode)) {
-            auto added=paths;for (const auto &old:previousRecovery) added.removeAll(old);
-            recordingRecovery.finished(added);return recorder.status();
+            recordingPlan.store(previousPlan);
+            recordingRecovery.writersStopped(paths, paths);
+            return recorder.status();
         }
         recordClock.restart();
         lastAudioNames=names;
@@ -1000,16 +1010,29 @@ struct MixerWidget::Impl {
     }
     QString exportRecording(const QString &input, const QString &output) {
         if (exportProcess) return "A recording export is already running.";
-        if (recorder.busy() && QFileInfo(input).absoluteFilePath() == QFileInfo(recorder.path()).absoluteFilePath()) return "Stop recording before exporting this file.";
-        for (const auto &iso : recordingPlan.load()->isos) if (iso.recorder->busy() && QFileInfo(input).absoluteFilePath() == QFileInfo(iso.recorder->path()).absoluteFilePath()) return "Stop recording before exporting this file.";
-        if (!QFileInfo(input).isAbsolute() || !QFileInfo(input).isFile() || !input.endsWith(".mkv",Qt::CaseInsensitive)) return "Choose an existing absolute MKV recording path.";
+        // File identity matters on Windows, where case variants can name the
+        // same open recording. Do not retire a live writer's recovery entry.
+        const QFileInfo file(input);
+        if (recorder.busy() && file == QFileInfo(recorder.path())) return "Stop recording before exporting this file.";
+        for (const auto &iso : recordingPlan.load()->isos)
+            if (iso.recorder->busy() && file == QFileInfo(iso.recorder->path())) return "Stop recording before exporting this file.";
+        if (!file.isAbsolute() || !file.isFile() || !input.endsWith(".mkv",Qt::CaseInsensitive)) return "Choose an existing absolute MKV recording path.";
         if (!QFileInfo(output).isAbsolute() || !output.endsWith(".mp4",Qt::CaseInsensitive) || QFileInfo::exists(output)) return "Choose a new absolute MP4 path; existing files are never overwritten.";
         const auto ffmpeg = QString::fromStdString(video::VideoEncoder::resolveFfmpegPath(""));
         if (ffmpeg.isEmpty()) return "FFmpeg is unavailable.";
+        // Hold a read-only share until remux completes. This also catches
+        // open writers in other Studio instances and other names for a file.
+        const auto native = QDir::toNativeSeparators(file.absoluteFilePath()).toStdWString();
+        const auto handle = CreateFileW(native.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            return GetLastError() == ERROR_SHARING_VIOLATION ? "Stop recording before exporting this file."
+                                                           : "Could not open the recording for export.";
+        const std::shared_ptr<void> inputGuard(handle, CloseHandle);
         auto job = std::shared_ptr<void>(CreateJobObjectW(nullptr,nullptr),[](void *handle) { if (handle) CloseHandle(handle); });
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{}; limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!job || !SetInformationJobObject(job.get(),JobObjectExtendedLimitInformation,&limits,sizeof(limits))) return "Could not isolate the MP4 export process.";
-        auto *process = new QProcess(q); exportProcess = process; exportPath = output; exportStatus = "Exporting MP4...";
+        auto *process = new QProcess(q); exportProcess = process; exportPath = output; exportState = "exporting"; exportStatus = "Exporting MP4...";
         process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) { args->flags |= CREATE_NO_WINDOW; });
         QObject::connect(process,&QProcess::started,q,[this,process,job] {
             const auto child = OpenProcess(PROCESS_SET_QUOTA|PROCESS_TERMINATE,FALSE,DWORD(process->processId()));
@@ -1021,14 +1044,21 @@ struct MixerWidget::Impl {
         QObject::connect(process, &QProcess::readyRead, q, [process] { process->readAll(); });
         QObject::connect(process, &QProcess::errorOccurred, q, [this,process](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart) return;
+            exportState = "failed";
             exportStatus = "Could not start MP4 export. Original recording preserved."; message(exportStatus); exportProcess = nullptr; process->deleteLater();updateRecoveryUi();
         });
         const auto recoveryShow=projectPath;
-        QObject::connect(process, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), q, [this,process,input,recoveryShow](int code,QProcess::ExitStatus status) {
-            exportStatus = code == 0 && status == QProcess::NormalExit ? "MP4 saved: "+QFileInfo(exportPath).fileName() : "MP4 export failed. Original recording preserved; choose a new filename to retry.";
-            if (code==0 && status==QProcess::NormalExit) {
-                if (projectPath==recoveryShow) recordingRecovery.finished({input});
-                else {RecordingRecovery previousShow;previousShow.load(recoveryShow);previousShow.finished({input});}
+        QObject::connect(process, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), q, [this,process,input,recoveryShow,inputGuard](int code,QProcess::ExitStatus status) {
+            const bool saved = code == 0 && status == QProcess::NormalExit && QFileInfo(exportPath).size() > 0;
+            exportState = saved ? "succeeded" : "failed";
+            exportStatus = saved ? "MP4 saved: "+QFileInfo(exportPath).fileName() : "MP4 export failed. Original recording preserved; choose a new filename to retry.";
+            if (saved) {
+                if (projectPath == recoveryShow) recordingRecovery.finished({input});
+                else if (auto lease = showFileAccess().reserve(recoveryShow); lease.allowed) {
+                    RecordingRecovery previousShow;
+                    previousShow.load(recoveryShow);
+                    previousShow.finished({input});
+                }
             }
             message(exportStatus); exportProcess = nullptr; process->deleteLater();
             updateRecoveryUi();
@@ -1219,11 +1249,11 @@ struct MixerWidget::Impl {
         recordingMenu->addAction(studioText("Recording tracks..."),q,[this] { recordingOptions(); });
         recordingMenu->addAction(studioText("Last recording..."),q,[this]{showRecordingSummary();});
         QObject::connect(recordingMenu->addAction(studioText("Open recording folder")), &QAction::triggered, q, [this] {
-            const auto path=recorder.path().isEmpty()?recordingRecovery.lastPath():recorder.path();
+            const auto path=recordingRecovery.lastPath();
             QDesktopServices::openUrl(QUrl::fromLocalFile(path.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : QFileInfo(path).absolutePath()));
         });
         QObject::connect(recordingMenu->addAction(studioText("Export recording as MP4...")), &QAction::triggered, q, [this] {
-            const auto input = QFileDialog::getOpenFileName(q,"Choose recording to export",recorder.path().isEmpty()?recordingRecovery.lastPath():recorder.path(),"Matroska recording (*.mkv)"); if (input.isEmpty()) return;
+            const auto input = QFileDialog::getOpenFileName(q,"Choose recording to export",recordingRecovery.lastPath(),"Matroska recording (*.mkv)"); if (input.isEmpty()) return;
             exportRecordingDialog(input);
         });
         outputStatus = new QLabel(studioText("Configure a destination in Output settings, or record to a file."), q);
@@ -3891,6 +3921,19 @@ struct MixerWidget::Impl {
         message("Active show: "+projectPath+". Later edits autosave here."); return true;
     }
     void activateProject(ShowFileAccess::Lease lease) {
+        // The writer can finish between render ticks. Settle the old show's
+        // journal before changing which show owns subsequent recordings.
+        finishRecordingRecovery();
+        if (lease.path.compare(projectPath, Qt::CaseInsensitive) != 0) {
+            recorder.clearResult();
+            lastAudioNames.clear();
+            recordingPlan.store(std::make_shared<const RecordingPlan>());
+            if (!exportProcess) {
+                exportState = "idle";
+                exportStatus.clear();
+                exportPath.clear();
+            }
+        }
         showFileAccess().activate(std::move(lease));
         projectPath = showFileAccess().path();
         recordingRecovery.load(projectPath);updateRecoveryUi();
@@ -4117,6 +4160,8 @@ QJsonObject MixerWidget::controlState() const {
         {"positionMs",s->media ? qint64(s->media->positionMs()) : 0}, {"durationMs",s->media ? qint64(s->media->durationMs()) : 0}});
     }
     QJsonArray monitorDevices;
+    const bool programIdle = !i.recorder.busy();
+    const auto programStatus = i.recorder.status();
     QJsonArray isoRecordings;
     QJsonArray audioChoices;
     for (const auto &s:i.sources) if (s->hasAudio()) {
@@ -4139,9 +4184,12 @@ QJsonObject MixerWidget::controlState() const {
             {"encoder",i.replayArmed?(i.replayShared?i.recorder.encoder():i.memoryRecorder.encoder()):QString()}}},
         {"recording", QJsonObject{{"active", i.recordingActive()}, {"busy", i.recordingBusy()}, {"program_active",i.recorder.active()},
             {"mode",i.recordMode},{"encoder",i.recorder.encoder()},
+            {"program_failed",programIdle && !i.recorder.saved() && !programStatus.isEmpty()},
+            {"last_path",i.recordingRecovery.lastPath()}, {"recovery_pending",QJsonArray::fromStringList(i.pendingRecovery())},
+            {"export_state",i.exportState}, {"export_path",i.exportPath},
             {"duration_ms",qint64(i.recorder.durationMs())},{"startup_replaced_frames",qint64(i.recorder.startupReplaced())},
             {"audio_sources",QJsonArray::fromStringList(i.recordingPlan.load()->audioIds)}, {"audio_choices",audioChoices}, {"separate_videos",isoRecordings},
-            {"status", i.recorder.status()}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}}},
+            {"status", programStatus}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}}},
         {"monitor", QJsonObject{{"enabled", i.monitorEnable->isChecked()}, {"device", i.monitorDevice->currentData(Qt::UserRole+1).toString()}, {"gain", i.monitorGain.load()}, {"refreshing", i.monitorDevicesRefreshing}, {"devices", monitorDevices}}},
         {"private_break", i.privateBreak.load()}, {"microphones_muted", i.microphonesMuted.load()}, {"private_talkback", bool(i.privateTalkback || i.heldTalkback)},
         {"project_path", i.projectPath}, {"show_collection",QJsonObject{{"busy",i.collectionBusy},{"status",i.collectionStatus}}},

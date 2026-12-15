@@ -341,6 +341,25 @@ includes pictures replaced before the encoder took its first input. Subtract
 `recording.startup_replaced_frames` to match the drop count in Health.
 `recording.repeated_frames` counts recording slots that reused the last picture.
 
+After starting a recording, wait for `recording.started`. Studio checks for
+encoded video and a nonempty Program file. If the writer fails, the wait
+returns the recorder error. After stopping, wait for `recording.idle` and
+check `recording.program_failed`, `status` and the individual `separate_videos`
+before using the files.
+
+After an interruption, reopen the same show. Read `recording` from
+`desktop_studio_status` or `studio://recording`. The show's `last_path` is its
+last Program MKV, which may still be recording. The `recovery_pending` list
+matches the recovery banner and excludes active writers. Use
+`desktop_studio_record_export` with an `input` from that list and a new
+absolute `path` ending in `.mp4`. Export one file at a time.
+
+Wait for `export.idle`, then read `recording.export_state` (`idle`, `exporting`,
+`succeeded` or `failed`), `export_path` and `export_status`. An interrupted
+file may have only part of the original content. Check the copy before
+archiving the MKV. Successful export clears the corresponding recovery
+entry. A failed export keeps the entry and the original file for retry.
+
 Screenshots capture Program, Preview, or the app's widget tree, without OS desktop
 capture. Program includes transitions without editing handles. Hidden canvases
 refresh on demand. Width is bounded to 160–3840 pixels (default 1280), with one
