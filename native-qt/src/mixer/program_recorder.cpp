@@ -105,13 +105,21 @@ bool ProgramRecorder::start(const QString &path, int width, int height, int fps,
                             std::chrono::nanoseconds(timestamp_ * 100))) + renderGrace;
                     }
                     frameWaiter.waitUntil(nextFrame);
-                    { std::unique_lock lock(mutex_);
-                      if (!running_) break;
-                      if (!pending_.isNull()) {
-                          waitingForFirstFrame_ = false;
-                          image = std::move(pending_); pending_ = {};
-                      }
-                      else if (!image.isNull()) ++repeated_; }
+                    {
+                        std::unique_lock lock(mutex_);
+                        // At 60 fps a readback can finish just after the 8 ms
+                        // render grace. Wait only for a missing picture, bounded
+                        // by this slot so a stall cannot shift the file clock.
+                        if (fps == 60 && !image.isNull() && pending_.isNull()) {
+                            wake_.wait_until(lock, nextFrame + interval / 4,
+                                [this] { return !running_ || !pending_.isNull(); });
+                        }
+                        if (!running_) break;
+                        if (!pending_.isNull()) {
+                            waitingForFirstFrame_ = false;
+                            image = std::move(pending_); pending_ = {};
+                        } else if (!image.isNull()) ++repeated_;
+                    }
                     // Timestamp the recording slot, not an earlier render tick:
                     // a newly arrived picture must not be backdated by the grace.
                     const auto timestamp = app::outputFrameTimestamp100ns(nextFrame);

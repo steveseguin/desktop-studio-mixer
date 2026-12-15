@@ -159,7 +159,10 @@ public:
         QFileInfo program(executable);
         if (!program.isFile() || program.fileName().compare("desktop-studio.exe", Qt::CaseInsensitive) != 0)
             throw Failure{"Choose a Desktop Studio executable (desktop-studio.exe)."};
-        const bool headless = options["headless"].toBool(true);
+        const auto windowState = options["windowState"].toString();
+        const bool headless = options["headless"].toBool(windowState.isEmpty());
+        if (headless && !windowState.isEmpty())
+            throw Failure{"Choose headless or windowState, not both."};
         const auto root = QFileInfo(LocalControlServer::defaultDiscoveryPath()).absoluteDir();
         if (!root.mkpath("automation")) throw Failure{"Could not create the automation folder."};
         QTemporaryDir dir(root.filePath("automation/session-XXXXXX"));
@@ -167,6 +170,7 @@ public:
         const QString filename = dir.filePath("control.json");
         QStringList args{"--local-control-port=0", "--local-control-discovery=" + filename};
         if (headless) args << "--studio-headless";
+        if (!windowState.isEmpty()) args << "--studio-window=" + windowState;
         QString show = "current user show";
         if (options.contains("show")) {
             show = QFileInfo(options["show"].toString()).absoluteFilePath();
@@ -252,10 +256,11 @@ QMap<QString, Tool> catalog() {
         [](Studio &s, const Object &) { return jsonResult(s.capabilities()); }});
     add({"attach", "Select a running Studio window by its private discovery file.", input({{"discovery",path}}, {"discovery"}), false,
         [](Studio &s, const Object &args) { return jsonResult(s.attach(args["discovery"].toString())); }});
-    add({"launch", "Start a separate Studio instance, headless by default. Use a new absolute show path for an isolated show. The app stays open after disconnect.",
-        input({{"executable",path}, {"show",path}, {"headless", Object{{"type","boolean"},{"default",true}}}}), false,
+    add({"launch", "Start a separate Studio, headless by default. Set windowState for a desktop session without requesting focus, or headless=false alone for normal startup. Use a new absolute show path for isolation. Disconnect leaves Studio running.",
+        input({{"executable",path}, {"show",path}, {"headless", Object{{"type","boolean"}}},
+               {"windowState",choice({"tray","minimized","background"})}}), false,
         [](Studio &s, const Object &args) { return jsonResult(s.launch(args)); }});
-    add({"status", "Read the active show, source IDs, meters, recording, replay, chat and output state.", input(), true,
+    add({"status", "Read window visibility and focus, active show, source IDs, meters, recording, replay, chat and output state.", input(), true,
         [](Studio &s, const Object &) { return jsonResult(s.state()); }});
     add({"schema", "Read the connected app's complete Studio contract. Offline, use studio://schema.", input(), true,
         [](Studio &s, const Object &) { return jsonResult(s.request("/studio/schema")); }});
@@ -264,7 +269,7 @@ QMap<QString, Tool> catalog() {
         [](Studio &s, const Object &args) { return jsonResult(s.request("/sources/" + args["kind"].toString())); }});
     auto screenshot = studioSchema()["screenshot"].toObject();
     screenshot.remove("required"); // Default target is Program.
-    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview or the Studio window.",
+    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview or the Studio window without showing or focusing it.",
         screenshot, true, [](Studio &s, Object args) {
             if (!args.contains("target")) args["target"] = "program";
             const auto image = s.request("/studio/screenshot", args);

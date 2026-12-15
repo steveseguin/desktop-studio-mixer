@@ -1921,8 +1921,9 @@ struct MixerWidget::Impl {
         if(auto *safe=q->findChild<QCheckBox*>("safeArea"))safe->setText(studioText(compact?"Guides":"Safe area"));
         for(auto *b:quickActions)b->setVisible((!simple && !compact) || b->objectName()=="quickGrid" || b->objectName()=="quickSidebyside" || b->objectName()=="quickPictureinpicture");
     }
-    void updateThumbnails() {
-        if(!sceneList->isVisible() || (thumbClock.isValid() && thumbClock.elapsed()<330))return;
+    void updateThumbnails(bool snapshot = false) {
+        if (snapshot ? !sceneList->isVisibleTo(q) : (!sceneList->isVisible() || q->window()->isMinimized())) return;
+        if (thumbClock.isValid() && thumbClock.elapsed() < 330) return;
         thumbClock.restart();
         QSignalBlocker block(sceneList);
         int updated=0;
@@ -3527,10 +3528,16 @@ struct MixerWidget::Impl {
                 if (item->browserPresentAt < tick) item->browserPresentAt = tick+BrowserFrameInterval100ns;
             }
         }
-        if (studioMode && previewView->isVisible()) previewView->present(compose(preview(), 0), canvasSelection());
+        // Qt considers minimized children visible and can still repaint both
+        // monitors every tick. Only the in-window monitors can sleep here.
+        const bool monitors = q->isVisible() && !q->window()->isMinimized();
+        if (monitors && studioMode && previewView->isVisible())
+            previewView->present(compose(preview(), 0), canvasSelection());
         const QImage frame = composeProgram();
-        if (studioMode) programView->present(frame);
-        else if (previewView->isVisible()) previewView->present(frame, canvasSelection());
+        if (monitors) {
+            if (studioMode) programView->present(frame);
+            else if (previewView->isVisible()) previewView->present(frame, canvasSelection());
+        }
         if (outputView) outputView->present(frame);
         recorder.submit(frame, tick);
         if(memoryRecorder.active())memoryRecorder.submit(frame,tick);
@@ -4042,6 +4049,8 @@ QImage MixerWidget::captureCanvas(const QString &target) {
     if (target == "window") {
         // Hidden canvases skip normal repaint work. Populate them on demand so
         // a windowless app screenshot still shows current Program/Preview.
+        if (!isVisible()) i.fitWorkspace();
+        i.updateThumbnails(true);
         i.previewView->present(i.studioMode ? i.compose(i.preview(), 0) : frame, i.canvasSelection());
         i.programView->present(frame);
     }

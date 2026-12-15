@@ -622,6 +622,28 @@
         "path"
       ]
     },
+    "window.set": {
+      "description": "Change a desktop instance to tray, minimized or visible behind other apps without requesting focus. Headless instances stay windowless.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "window.set"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "tray",
+            "minimized",
+            "background"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "state"
+      ]
+    },
     "workspace.set": {
       "description": "Change display layout or single/studio workflow. Layout alone never changes Program.",
       "type": "object",

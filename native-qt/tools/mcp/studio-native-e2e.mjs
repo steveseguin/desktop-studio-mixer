@@ -1,5 +1,5 @@
 // Real SDK client -> packaged desktop-studio.exe --studio-mcp -> isolated show.
-// Usage: node studio-native-e2e.mjs <portable directory> <new report directory>
+// Usage: node studio-native-e2e.mjs <portable directory> <new report directory> [--tray]
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
@@ -8,7 +8,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const [pkg, report] = process.argv.slice(2).map(arg => path.resolve(arg));
+const [pkg, report] = process.argv.slice(2, 4).map(arg => path.resolve(arg));
+const tray = process.argv[4] === '--tray';
+assert(process.argv.length === 4 || (tray && process.argv.length === 5), 'Expected optional --tray');
 assert(pkg && report, 'Supply the portable directory and a new report directory.');
 await mkdir(report);
 const file = name => path.join(report, name);
@@ -104,11 +106,16 @@ try {
   const {resources} = await client.listResources();
   assert(resources.length >= 8);
   console.log('Offline tools, command schemas, prompts and resources verified', tools.length);
-  session = await call('launch', {show});
+  const launch = tools.find(t => t.name === 'desktop_studio_launch');
+  assert.deepEqual(launch.inputSchema.properties.windowState.enum, commands['window.set'].properties.state.enum);
+  session = await call('launch', tray ? {show, windowState: 'tray'} : {show});
+  assert.equal(session.headless, !tray);
   assert((await call('capabilities')).pid === session.pid);
   modernRequests(session.discovery);
   await call('workspace_set', {mode: 'studio'});
   const initial = await call('status');
+  assert.equal(initial.window.state, tray ? 'tray' : 'headless');
+  assert(!initial.window.active);
   const red = await call('source_add', {kind: 'color', name: 'Red', locator: '#d02020'});
   const blue = await call('source_add', {kind: 'color', name: 'Blue', locator: '#1122ee'});
   const data = JSON.stringify({obsScenes: ['MCP split'], layouts: [[
@@ -165,11 +172,20 @@ try {
   const recording = file('mix.mkv'), movie = file('mix.mp4');
   await call('record_start', {path: recording});
   await wait('recording.started');
+  if (tray) await call('window_set', {state: 'minimized'});
   await client.close();
   await delay(2000);
   client = await connect(session.discovery);
   assert.equal((await call('capabilities')).pid, session.pid);
   assert((await resource('recording')).duration_ms > 1000);
+  if (tray) {
+    const {window} = await resource('state');
+    assert.equal(window.state, 'minimized');
+    assert(!window.active);
+    await screenshot('program', 'minimized.png');
+    checkSplit('minimized.png');
+    await call('window_set', {state: 'tray'});
+  }
   await call('record_stop');
   await wait('recording.idle');
   await call('record_export', {input: recording, path: movie});
@@ -196,6 +212,9 @@ try {
   await call('output_stop');
   await wait('output.idle');
   checkSplit('program.mkv', ['-ss','1']);
+  const final = await call('status');
+  assert.equal(final.window.state, initial.window.state);
+  assert(!final.window.active);
   console.log('Local Program output started, stopped and decoded');
 } finally {
   if (session) {

@@ -236,6 +236,7 @@ int main(int argc, char *argv[]) {
     // Check for --headless mode
     bool headless = false;
     bool studioHeadless = false;
+    QString studioWindow;
     QString studioShow;
     versus::output::Config outputConfig;
     std::string streamId = "steve123";
@@ -289,6 +290,12 @@ int main(int argc, char *argv[]) {
         } else if (arg == "--studio-headless") {
             studioHeadless = true;
             localControlEnabled = true;
+        } else if (arg.rfind("--studio-window=", 0) == 0) {
+            studioWindow = QString::fromUtf8(arg.substr(16));
+            if (studioWindow != "tray" && studioWindow != "minimized" && studioWindow != "background") {
+                spdlog::error("--studio-window expects tray, minimized or background");
+                return 2;
+            }
         } else if (arg.rfind("--studio-show=", 0) == 0) {
             studioShow = QString::fromUtf8(arg.substr(14));
         } else if (arg.rfind("--output=", 0) == 0) {
@@ -662,6 +669,10 @@ int main(int argc, char *argv[]) {
     for (const auto &argument : pathArguments) {
         if (argument.startsWith("--studio-show=")) studioShow = argument.mid(14);
         if (argument.startsWith("--local-control-discovery=")) localControlDiscoveryArg = argument.mid(26).toUtf8().toStdString();
+    }
+    if ((headless || studioHeadless) && !studioWindow.isEmpty()) {
+        spdlog::error("--studio-window requires desktop mode");
+        return 2;
     }
     if (headless && studioHeadless) { spdlog::error("Choose --headless or --studio-headless, not both"); return 2; }
 #ifdef _WIN32
@@ -1137,7 +1148,7 @@ int main(int argc, char *argv[]) {
         localControlEnabled = true;
     if (localControlEnabled && !localControlServer->start(controlConfig)) {
         spdlog::warn("[Main] Local control server was requested but could not start");
-        if (studioHeadless) return 2;
+        if (studioHeadless || !studioWindow.isEmpty()) return 2;
     }
     versus::ui::MainWindow::RuntimeOptions runtime;
     runtime.systemIntegrationsEnabled = !studioHeadless;
@@ -1148,7 +1159,13 @@ int main(int argc, char *argv[]) {
     QObject::connect(&window, &versus::ui::MainWindow::automationRequested, &window, [&] {
         versus::ui::showAutomationDialog(&window, *localControlServer, controlConfig, studioShow.isEmpty());
     });
-    if (!studioHeadless) {
+    if (!studioWindow.isEmpty()) {
+        const auto error = window.setStudioWindowState(studioWindow);
+        if (!error.isEmpty()) {
+            spdlog::error("Could not start in requested window state: {}", error.toStdString());
+            return 2;
+        }
+    } else if (!studioHeadless) {
         // Keep first launch usable on small screens and at high display scaling.
         // The content already scrolls; maximize rather than shrink its controls.
         const auto *screen = window.screen();

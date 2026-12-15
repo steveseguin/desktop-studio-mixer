@@ -54,6 +54,7 @@ class MainWindow : public QMainWindow {
     ~MainWindow() override;
     static ParsedStreamTarget parseStreamTargetInput(const QString &input);
     static versus::webrtc::IceMode iceModeFromUiValue(const QString &value);
+    QString setStudioWindowState(const QString &state);
     QJsonObject studioControl(const QString &operation, const QJsonObject &request, QImage &snapshot);
 
   signals:
@@ -81,6 +82,7 @@ class MainWindow : public QMainWindow {
     void setupUI();
     void setupMenuBar();
     void setupTrayIcon();
+    QJsonObject studioWindowStatus() const;
     void applyDarkTheme();
     void updateStatus(const QString &text, const QString &statusClass);
     void updateGoLiveButton();

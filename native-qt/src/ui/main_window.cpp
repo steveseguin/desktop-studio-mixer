@@ -1007,6 +1007,52 @@ void MainWindow::requestStop() {
     onGoLiveClicked();
 }
 
+QJsonObject MainWindow::studioWindowStatus() const {
+    const bool headless = qApp->property("studioHeadless").toBool();
+    const bool tray = trayIcon_ && trayIcon_->isVisible();
+    const auto state = headless ? "headless" : !isVisible() ? (tray ? "tray" : "hidden")
+        : isMinimized() ? "minimized" : isActiveWindow() ? "active" : "background";
+    return {{"state", state}, {"visible", isVisible()}, {"minimized", isMinimized()},
+            {"active", isActiveWindow()}, {"tray_icon", tray}};
+}
+
+QString MainWindow::setStudioWindowState(const QString &state) {
+    if (!runtimeOptions_.systemIntegrationsEnabled)
+        return "Headless Studio has no desktop window. Launch with windowState for tray or desktop control.";
+    if (state == "tray") {
+        if (!trayIcon_ || !trayIcon_->isVisible() || !QSystemTrayIcon::isSystemTrayAvailable())
+            return "System tray unavailable. Window unchanged.";
+        hide();
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+        return {};
+    }
+    if (state != "minimized" && state != "background") return "Unknown Studio window state";
+
+    // Keep activation exclusive to an operator's explicit tray or taskbar click.
+    const bool previous = testAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    if (state == "minimized") {
+#ifdef _WIN32
+        // Qt's ShowWithoutActivating can override the native minimize flag on
+        // first show. SW_SHOWMINNOACTIVE keeps the desktop and Qt in sync.
+        if (!isVisible()) showMinimized();
+        const auto hwnd = reinterpret_cast<HWND>(winId());
+        if (!IsIconic(hwnd)) ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+#else
+        showMinimized();
+#endif
+    } else {
+        if (isMinimized()) {
+            hide();
+            setWindowState(windowState() & ~Qt::WindowMinimized);
+        }
+        show();
+        lower();
+    }
+    setAttribute(Qt::WA_ShowWithoutActivating, previous);
+    return {};
+}
+
 QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObject &request, QImage &snapshot) {
     using namespace versus::control;
     const auto fail = [](const QString &why) { return QJsonObject{{"error", why}}; };
@@ -1017,6 +1063,7 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
     if (operation == "state") {
         auto state = studio->controlState();
         state["headless"] = qApp->property("studioHeadless").toBool();
+        state["window"] = studioWindowStatus();
         state["system"] = systemResources_;
         const auto outputState = core_->getOutputStatus();
         const bool external = core_->isExternalOutput();
@@ -1051,6 +1098,10 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         setProperty("lastControlScreenshot", now);
         const auto target = request["target"].toString();
         // Repaint only our widget tree; no desktop/screen/window capture APIs.
+        // On first hidden capture Qt has deferred the scroll area's resize.
+        // Resolve its geometry before choosing compact or full mixer controls.
+        if (target == "window" && !isVisible() && testAttribute(Qt::WA_PendingResizeEvent))
+            grab(QRect(0, 0, 1, 1));
         snapshot = studio->captureCanvas(target);
         if (target == "window") snapshot = grab().toImage();
         if (snapshot.isNull()) return fail("No rendered frame is available yet");
@@ -1059,6 +1110,11 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
     const auto command = request["command"].toString();
     const auto error = validateStudioRequest(request, studioSchema()["commands"].toObject()[command].toObject());
     if (!error.isEmpty()) return fail(error);
+    if (command == "window.set") {
+        const auto failure = setStudioWindowState(request["state"].toString());
+        if (!failure.isEmpty()) return fail(failure);
+        return {{"ok", true}, {"window", studioWindowStatus()}};
+    }
     if (command == "preferences.set") {
         if (request.contains("theme")) {
             const auto theme = request["theme"].toString();
@@ -2672,16 +2728,11 @@ void MainWindow::setupTrayIcon() {
     trayMenu_ = new QMenu(this);
 
     showHideAction_ = trayMenu_->addAction(studioText("Hide"));
+    connect(trayMenu_, &QMenu::aboutToShow, this, [this]() {
+        showHideAction_->setText(isVisible() && !isMinimized() ? studioText("Hide") : studioText("Show"));
+    });
     connect(showHideAction_, &QAction::triggered, this, [this]() {
-        if (isVisible()) {
-            hide();
-            showHideAction_->setText(studioText("Show"));
-        } else {
-            show();
-            raise();
-            activateWindow();
-            showHideAction_->setText(studioText("Hide"));
-        }
+        onTrayIconActivated(QSystemTrayIcon::Trigger);
     });
 
     trayMenu_->addSeparator();
@@ -3806,20 +3857,14 @@ void MainWindow::updateStats(const StreamStats &stats) {
 }
 
 void MainWindow::onTrayIconActivated(QSystemTrayIcon::ActivationReason reason) {
-    if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
-        if (isVisible()) {
-            hide();
-            if (showHideAction_) {
-                showHideAction_->setText(studioText("Show"));
-            }
-        } else {
-            show();
-            raise();
-            activateWindow();
-            if (showHideAction_) {
-                showHideAction_->setText(studioText("Hide"));
-            }
-        }
+    if (reason != QSystemTrayIcon::Trigger && reason != QSystemTrayIcon::DoubleClick) return;
+    if (isVisible() && !isMinimized()) {
+        hide();
+    } else {
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+        show();
+        raise();
+        activateWindow();
     }
 }
 
@@ -4817,9 +4862,6 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
         event->ignore();
         hide();
-        if (showHideAction_) {
-            showHideAction_->setText(studioText("Show"));
-        }
         return;
     }
 
