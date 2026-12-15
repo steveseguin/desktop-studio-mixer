@@ -4,10 +4,25 @@ param(
     [ValidateRange(1, 64)][int]$Jobs = 8,
     [switch]$Package,
     [switch]$RequireTrustedSignature,
+    [ValidateNotNullOrEmpty()][string]$ArtifactSigningMetadata,
+    [ValidateNotNullOrEmpty()][string]$ArtifactSigningDlib,
     [switch]$Installer
 )
 $ErrorActionPreference = 'Stop'
-function Confirm-StudioArtifactTrust([string]$Path) {
+if ($ArtifactSigningDlib -and !$ArtifactSigningMetadata) {
+    throw '-ArtifactSigningDlib requires -ArtifactSigningMetadata.'
+}
+if ($ArtifactSigningMetadata) {
+    if (!$Package -and !$Installer) { throw 'Artifact Signing requires -Package or -Installer.' }
+    $ArtifactSigningMetadata = (Resolve-Path -LiteralPath $ArtifactSigningMetadata).Path
+}
+function Invoke-StudioSigning([string]$Path) {
+    if ($ArtifactSigningMetadata) {
+        & (Join-Path $PSScriptRoot 'qa/sign-azure-artifact.ps1') -Path $Path -MetadataFile $ArtifactSigningMetadata -DlibPath $ArtifactSigningDlib
+        return
+    }
+    & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @($Path)
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed for $Path." }
     if (!$RequireTrustedSignature) { return }
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid') {
@@ -136,9 +151,7 @@ if ($Package -or $Installer) {
     Copy-Item (Join-Path $PSScriptRoot 'vendor/virtualcam/OBS-COPYING') (Join-Path $notices 'OBS-GPL.txt') -Force
     Copy-Item (Join-Path $PSScriptRoot 'vendor/virtualcam/dshow/COPYING') (Join-Path $notices 'libdshowcapture-LGPL.txt') -Force
     # Sign the payload before archiving so the portable and installed app agree.
-    & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @("$packageRoot/desktop-studio.exe")
-    if ($LASTEXITCODE -ne 0) { throw 'Application signing failed.' }
-    Confirm-StudioArtifactTrust "$packageRoot/desktop-studio.exe"
+    Invoke-StudioSigning "$packageRoot/desktop-studio.exe"
     $project = Get-Content (Join-Path $PSScriptRoot 'CMakeLists.txt') -Raw
     if ($project -notmatch 'project\(video-mixer-native-qt VERSION ([0-9.]+)') { throw 'Cannot read app version.' }
     $appVersion = $matches[1]
@@ -157,9 +170,7 @@ if ($Package -or $Installer) {
         $setupPath = "$artifactBase-setup.exe"
         & $nsis /V2 "/DVERSION=$appVersion" "/DBUILD_BIN_DIR=$packageRoot" "/DOUTFILE=$setupPath" (Join-Path $PSScriptRoot 'installer-mixer.nsi')
         if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed.' }
-        & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @($setupPath)
-        if ($LASTEXITCODE -ne 0) { throw 'Installer signing failed.' }
-        Confirm-StudioArtifactTrust $setupPath
+        Invoke-StudioSigning $setupPath
         Write-Output "Installer: $setupPath"
     }
     if ($stageParent) {

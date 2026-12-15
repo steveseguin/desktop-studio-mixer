@@ -71,6 +71,36 @@ The pinned SDK is fetched from NuGet; other native dependencies use CMake FetchC
 
 For a distribution build pass `-RequireTrustedSignature` with `-Package` or `-Installer`. Windows must report a valid Authenticode chain for the app and any generated installer. Development signing can complete with a warning when the local certificate is untrusted. Do not publish a package on that basis.
 
+### Azure Artifact Signing
+
+Use a [Public Trust profile](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) with an approved identity and the **Artifact Signing Certificate Profile Signer** role on that profile. Azure requires a paid subscription. Identity verification takes place in the Azure portal.
+
+Install the Windows SDK x64 SignTool and the [Microsoft Artifact Signing client](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations). The build looks for `Microsoft.ArtifactSigning.Client\1.0.151\bin\x64\Azure.CodeSigning.Dlib.dll` under `%LOCALAPPDATA%\Programs`. Use `-ArtifactSigningDlib` to point to another x64 client. Version 1.0.151 targets the x64 .NET 10 runtime. The helper also recognizes a private runtime in `%LOCALAPPDATA%\Programs\Microsoft.ArtifactSigning.Client\dotnet`.
+
+Keep signing metadata outside the checkout. Copy the endpoint, signing account name and profile name from the portal. The following example uses East US and Azure CLI authentication. Replace the two example names and use the endpoint for your region.
+
+```json
+{
+  "Endpoint": "https://eus.codesigning.azure.net",
+  "CodeSigningAccountName": "your-signing-account",
+  "CertificateProfileName": "your-public-trust-profile",
+  "ExcludeCredentials": [
+    "EnvironmentCredential", "WorkloadIdentityCredential", "ManagedIdentityCredential",
+    "SharedTokenCacheCredential", "VisualStudioCredential", "VisualStudioCodeCredential",
+    "AzurePowerShellCredential", "AzureDeveloperCliCredential", "InteractiveBrowserCredential"
+  ]
+}
+```
+
+Sign in to the correct Azure tenant and pass the metadata file explicitly. With the portable Azure CLI, replace `az` below with `& "$env:LOCALAPPDATA\Programs\AzureCLI\bin\az.cmd"`.
+
+```powershell
+az login
+powershell -NoProfile -ExecutionPolicy Bypass -File native-qt/build-mixer.ps1 -Installer -ArtifactSigningMetadata "$env:LOCALAPPDATA\DesktopStudio\signing.json"
+```
+
+This mode signs the application before archiving and the installer after NSIS runs. It requires both a trusted Windows signature and a timestamp. A failed Azure operation stops the build without trying the local certificate. Check both artifacts before publishing. The ZIP can already exist if installer signing fails.
+
 ## Validation and provenance
 
 The Windows workflows under `native-qt/e2e` take `--package` pointing to the extracted Windows folder and a fresh `--report` outside the checkout. Run GUI workflows one at a time on an unlocked desktop. The creator workflow temporarily registers global shortcuts and moves the pointer. Close other instances that use those shortcuts.
