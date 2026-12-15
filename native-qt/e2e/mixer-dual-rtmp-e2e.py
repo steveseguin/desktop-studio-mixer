@@ -1,8 +1,28 @@
 """Two independent loopback RTMP servers, one shared H.264 encode and a local MKV."""
+from contextlib import ExitStack
+import os
 from pathlib import Path
-exec(Path(__file__).with_name('mixer-import-layouts-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    start()')[0])
+
+from studio_mcp import Studio
+from studio_windows import ForegroundWatch, check_window
+
+gui = os.environ.get('STUDIO_PAIR_GUI') == '1'
+native = not gui and os.environ.get('STUDIO_PAIR_HTTP') != '1'
+if gui:
+    exec(Path(__file__).with_name('mixer-import-layouts-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    start()')[0])
+else:
+    exec(Path(__file__).with_name('mixer-automation-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    target=')[0])
 assert args.mediamtx
-gui=os.environ.get('STUDIO_PAIR_GUI')=='1'
+session = ExitStack()
+
+
+def reject(operation, **fields):
+    if native:
+        assert studio.tool(operation, **fields).get('isError'), operation
+    else:
+        api('/studio/command', {'command': operation, **fields}, 400)
+
+
 servers=[]
 readers=[]
 ports=set()
@@ -70,14 +90,28 @@ try:
     if gui:
         start()
         window.maximize()
+    elif native:
+        window_state = os.environ.get('STUDIO_PAIR_WINDOW', 'headless')
+        focus = session.enter_context(ForegroundWatch())
+        studio = session.enter_context(Studio(package, report / 'mcp'))
+        studio.show.write_bytes(show.read_bytes())
+        show = studio.show
+        target = studio.launch(window_state)
+        command = studio.call
+
+        def state():
+            return command('status')
     else:
         target=cli_call('launch','--headless','--show',str(show))
     root=psutil.Process(target['pid'])
-    command('source.add',kind='media',name='Moving pattern',locator=str(clip))
-    until(lambda:state()['sources'][0]['frames']>25,'Media')
+    media = command('source.add',kind='media',name='Moving pattern',locator=str(clip))['id']
+    if native:
+        command('wait_for', condition='source.frame', source=media)
+    else:
+        until(lambda:state()['sources'][0]['frames']>25,'Media')
     url=lambda i:f'rtmp://127.0.0.1:{rtmp[i]}/studio'
     for fields in [dict(second_url=url(0)),dict(second_url='https://example.invalid'),dict(second_credential='fixture')]:
-        api('/studio/command',{'command':'output.configure','protocol':'rtmp','url':url(0),**fields},400)
+        reject('output.configure', protocol='rtmp', url=url(0), **fields)
     local=report/'local.mkv'
     command('record.start',path=str(local))
     until(lambda:state()['recording']['program_active'],'Recording')
@@ -95,7 +129,11 @@ try:
         time.sleep(.5)
     command('output.start')
     until(both,'Both publishers',30)
-    assert 'fixture1' not in json.dumps(state())+json.dumps(api('/diagnostics'))+show.read_text(encoding='utf-8')
+    assert 'fixture1' not in json.dumps(state()) + show.read_text(encoding='utf-8')
+    if native:
+        check_window(studio, window_state)
+    else:
+        assert 'fixture1' not in json.dumps(api('/diagnostics'))
     print('both live',destinations())
     a=record(0,'primary',14)
     verify(record(1,'secondary',4))
@@ -117,7 +155,7 @@ try:
     time.sleep(2)
     command('output.destination',index=1,enabled=False)
     until(lambda:destinations()[0]['state']=='stopped','Primary stop')
-    api('/studio/command',{'command':'output.destination','index':2,'enabled':False},400)
+    reject('output.destination', index=2, enabled=False)
     assert destinations()[1]['state']=='live' and state()['output']['live']
     command('output.destination',index=1,enabled=True)
     until(both,'Primary restart')
@@ -144,14 +182,22 @@ try:
     command('record.stop')
     until(lambda:not state()['recording']['busy'],'Recording finalized')
     print(decode(local))
-    print('PASS: receiver loss, independent stop, restart, clean decoded recordings')
+    if native:
+        check_window(studio, window_state)
 finally:
-    if target:
-        cli_call('quit')
-        root.wait(30)
-    for process in readers+servers:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(10)
-    winreg.CloseKey(settings)
+    try:
+        if native:
+            session.close()
+        elif target:
+            cli_call('quit')
+            root.wait(30)
+    finally:
+        for process in readers+servers:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(10)
+        winreg.CloseKey(settings)
     assert (hashlib.sha256(user_show.read_bytes()).hexdigest() if user_show.exists() else None)==original_hash
+if native:
+    assert not {target['pid'], studio.server.pid}.intersection(focus.pids)
+print('PASS receiver loss, independent stop, restart and clean decoded recordings')

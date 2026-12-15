@@ -52,6 +52,17 @@
         "name"
       ]
     },
+    "scene.duplicate": {
+      "description": "Copy a scene's background and layers with a fresh ID, sharing its sources. Selects the copy, which goes live in single mode.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "scene.duplicate" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "required": ["command", "id"]
+    },
     "scene.select": {
       "description": "Select a scene by stable ID. In single canvas mode it goes live.",
       "type": "object",
@@ -382,6 +393,17 @@
         "command",
         "source"
       ]
+    },
+    "layer.remove": {
+      "description": "Remove an unlocked layer from a scene (default Preview). Keeps the source and its other scene placements.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "layer.remove" },
+        "source": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "scene": { "type": "string", "minLength": 1, "maxLength": 64 }
+      },
+      "required": ["command", "source"]
     },
     "layer.order": {
       "description": "Move a layer to an index, zero is bottom.",
@@ -1166,6 +1188,20 @@
       "required": [
         "command"
       ]
+    },
+    "chat.layer.set": {
+      "description": "Enable or position the show-wide Comments layer on Program. Coordinates are fractions of the canvas. Keep the entire rectangle within the canvas.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "chat.layer.set" },
+        "enabled": { "type": "boolean" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "w": { "type": "number", "minimum": 0.01, "maximum": 1 },
+        "h": { "type": "number", "minimum": 0.01, "maximum": 1 }
+      },
+      "required": ["command"]
     },
     "chat.select": {
       "description": "Select a comment for private preview. Missing or empty id clears selection and releases buffered rows.",

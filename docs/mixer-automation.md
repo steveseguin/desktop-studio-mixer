@@ -147,15 +147,39 @@ the same executable. The separate Game Capture `server.mjs` is unrelated.
 
 - Start with `desktop_studio_capabilities`. The tool catalog, prompts and `studio://schema` are available with Studio closed. A client can attach using `desktop_studio_attach` with a discovery file path, or select it at startup with `--studio-mcp --discovery <file>`.
 - To rehearse separately, call `desktop_studio_launch` with a fresh absolute `show` path. This starts a windowless Studio by default. Set `headless` to `false` for a visible window. Omitting `show` uses the current user show. Save the returned discovery path to reconnect. Closing the client leaves the app running. Use `desktop_studio_quit` when finished.
-- Read `desktop_studio_status` to get scene and source IDs. The full set of 50 Studio commands is exposed as typed tools. Replace dots with underscores and prefix the command with `desktop_studio_`. For example, `scene.select` becomes `desktop_studio_scene_select`. Pass only the command fields, omitting `command`.
+- Read `desktop_studio_status` to get scene and source IDs. The full set of 53 Studio commands is exposed as typed tools. Replace dots with underscores and prefix the command with `desktop_studio_`. For example, `scene.select` becomes `desktop_studio_scene_select`. Pass only the command fields, omitting `command`.
 - Call `desktop_studio_layout_import` with `previewOnly: true` and either an absolute `path` or a `data` string containing layout JSON or a URL. Inspect `slots` and `fits`. Send the same layout with `previewOnly: false` and a `sourceIds` array in slot order. Empty entries create editable titles. The import leaves Program unchanged.
 - In studio mode, select a scene, inspect `desktop_studio_screenshot` with `target` set to `preview`, then take when ready. In single mode, selection changes Program immediately. Screenshots return a PNG of Preview, Program or the app window.
 - Use `desktop_studio_voice_set` for voice leveling (`level`), music ducking (`duck`) or a `source` ID paired with `role` set to `auto`, `voice` or `background`.
 - Use `desktop_studio_wait_for` with a `condition` such as `chat.ready`, `chat.shown`, `recording.started`, `recording.idle`, `export.idle` or `output.live`. It returns the current status. Check the reported outcome after an operation becomes idle. The default wait is 10 seconds and `timeoutMs` accepts 100 to 25000.
 
-The server offers 59 tools in total. Read JSON resources under `studio://` for
+The server offers 62 tools in total. Read JSON resources under `studio://` for
 `schema`, `state`, `scenes`, `sources`, `recording`, `output`, `replay` and `chat`.
 Clients that support prompts can use `preflight`, `review_scene` and `rehearse`.
+
+### Rehearsing a show
+
+- Call `desktop_studio_scene_duplicate` with a scene `id` and optional `name`.
+  The selected copy has independent layers that share the original sources.
+  In Studio mode the copy stays in Preview until Take. Single mode takes it live.
+  Removing a different scene keeps the current selection.
+- Use `desktop_studio_layer_remove` with `source` and optional `scene` to remove
+  an unlocked placement. Other placements and the source remain. Editing the
+  source itself affects all scenes using it, including Program. Read
+  `selected_source` from status or `studio://sources` for the current editor
+  selection. It is empty without a selection and `comments` for the Comments row.
+- Read `program_name`, `program_background` and `program_layers` from status
+  or `studio://scenes` to inspect the last Take even if Preview has since
+  changed or the scene has been deleted. Status also reports `guest_returns`.
+- To wait for a renderable source picture, call `desktop_studio_wait_for` with
+  `{"condition":"source.frame","source":"<source ID>"}`. This checks
+  `has_frame`, including for static images. It does not guarantee motion or
+  visibility in a scene. For replay, enable the buffer first and use
+  `{"condition":"replay.buffered","seconds":5,"timeoutMs":15000}`.
+  The default minimum is one second. The timeout still applies while filling.
+- Use `desktop_studio_chat_layer_set` with `{"x":0.5,"y":0.5,"w":0.5,"h":0.5}`
+  for the bottom right quarter of Program. The setting applies across scenes.
+  Use `{"x":0,"y":0,"w":1,"h":1,"enabled":true}` to restore full size.
 
 ### Keeping Studio in the background
 
@@ -203,14 +227,23 @@ For Windows focus and media checks, run these from `native-qt` with Pillow,
 NumPy, psutil and pywin32 installed. Use a new report directory per run.
 
 ```powershell
+python e2e/mixer-mcp-rehearsal-e2e.py --package $studio --report C:\qa\rehearsal
 python e2e/mixer-mcp-background-e2e.py --package $studio --report C:\qa\background
 python e2e/mixer-chat-recording-e2e.py --package $studio --report C:\qa\record --window-state minimized
 ```
 
-The first workflow checks Windows visibility and foreground events across
-all four launch modes. The second records moving video with practice chat
+The rehearsal checks scene editing, show portability, comments and replay.
+The background workflow checks Windows visibility and foreground events across
+all four launch modes. The recording workflow records moving video with practice chat
 on the CPU and GPU renderers. It defaults to `headless` and also accepts
-`tray`, `minimized` or `background`. Both control Studio via native MCP.
+`tray`, `minimized` or `background`. All three control Studio via native MCP.
+
+For dual RTMP failover checks, run `python e2e/mixer-dual-rtmp-e2e.py`
+with `--package`, a fresh `--report` and `--mediamtx` pointing to the local
+MediaMTX executable. Two loopback receivers run on private ports. The default
+uses headless MCP. Set `STUDIO_PAIR_WINDOW=tray` to watch for focus changes
+in tray mode. Use `STUDIO_PAIR_GUI=1` for interactive controls or
+`STUDIO_PAIR_HTTP=1` for the older CLI and HTTP workflow.
 
 ## HTTP contract
 
@@ -234,9 +267,9 @@ credentials in command history. The live schema describes exact fields and limit
 
 | Commands | Operations |
 |---|---|
-| `scene.add/select/rename/remove/background/take` | Scenes and cut/fade transitions |
+| `scene.add/duplicate/select/rename/remove/background/take` | Scenes and cut/fade transitions |
 | `source.add/update/remove/reconnect` | Capture, browser, media, image, title and color sources |
-| `layer.set/order` | Normalized geometry, crop, visibility, opacity, lock, fit and order |
+| `layer.set/order/remove` | Normalized geometry, crop, visibility, opacity, lock, fit and order |
 | `audio.set` | Gain, mute, on-air and channel routing, monitoring, delay, effects and master gain |
 | `guest.invite/set` | Private invitations, admission/backstage and guest returns |
 | `production.set` | Private break, all-microphone mute, talkback and guest-return switch |
@@ -369,6 +402,7 @@ All commands use `/studio/command` and appear in `/studio/schema`. Channel setti
 | `chat.channel.remove` | `id` | Removes the saved channel and its capture page. |
 | `chat.practice.set` | `enabled`, optional `acknowledgeOutput` | Pretend capture on/off. When output is active, enabling requires explicit acknowledgement. |
 | `chat.messages` | none | Bounded displayed `messages` with stable run-local IDs and `pending` count. |
+| `chat.layer.set` | `enabled`, `x`, `y`, `w`, `h` | Patch the Comments layer using normalized coordinates. The rectangle must fit the canvas. |
 | `chat.select` | optional `id` | Private preview; freezes incoming rows. Missing or empty ID deselects and releases the list. |
 | `chat.show` | optional `id`, `style` (`bar`, `bubble`, `big`) | Queues an approved comment. Returns `pending:true` and a token, not a visibility claim. |
 | `chat.hide` | none | Clears composition immediately, including pending shows. |

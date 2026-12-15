@@ -1103,7 +1103,18 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         if (target == "window" && !isVisible() && testAttribute(Qt::WA_PendingResizeEvent))
             grab(QRect(0, 0, 1, 1));
         snapshot = studio->captureCanvas(target);
-        if (target == "window") snapshot = grab().toImage();
+        if (target == "window") {
+            if (!isVisible()) {
+                // QScrollArea queues its scrollbar visibility update after
+                // laying out a hidden viewport. Settle only that widget before
+                // painting, without pumping unrelated input or Studio commands.
+                if (auto *scroll = findChild<QScrollArea*>("studioWorkspaceScroll")) {
+                    QCoreApplication::sendPostedEvents(scroll, QEvent::LayoutRequest);
+                    QCoreApplication::sendPostedEvents(scroll, QEvent::MetaCall);
+                }
+            }
+            snapshot = grab().toImage();
+        }
         if (snapshot.isNull()) return fail("No rendered frame is available yet");
         return {};
     }

@@ -209,16 +209,38 @@ public:
 };
 
 const Array conditions{"recording.started", "recording.idle", "export.idle", "output.live", "output.idle",
-                       "transition.idle", "replay.idle", "collection.idle", "chat.ready", "chat.shown", "chat.hidden"};
+                       "transition.idle", "source.frame", "replay.idle", "replay.buffered", "collection.idle", "chat.ready", "chat.shown", "chat.hidden"};
 
 Object waitFor(Studio &studio, const Object &args) {
     const QString condition = args["condition"].toString();
+    if ((condition == "source.frame") != args.contains("source"))
+        throw Failure{"Supply a source ID only for source.frame."};
+    if (args.contains("seconds") && condition != "replay.buffered")
+        throw Failure{"Supply seconds only for replay.buffered."};
     QDeadlineTimer deadline(args["timeoutMs"].toInt(10000));
     do {
         const auto state = studio.state();
         const auto recording = state["recording"].toObject();
         const auto output = state["output"].toObject();
         const auto chat = state["chat"].toObject();
+        if (condition == "source.frame") {
+            Object source;
+            for (const auto &item : state["sources"].toArray()) {
+                if (item.toObject()["id"] == args["source"]) { source = item.toObject(); break; }
+            }
+            if (source.isEmpty()) throw Failure{"Source not found."};
+            if (!source.contains("has_frame")) throw Failure{"Update Studio to wait for a source picture."};
+            if (source["has_frame"].toBool()) return state;
+            if (source["kind"] == "microphone" || source["kind"] == "desktop")
+                throw Failure{"An audio-only source has no picture."};
+        }
+        if (condition == "replay.buffered") {
+            const auto replay = state["replay"].toObject();
+            const int seconds = args["seconds"].toInt(1);
+            if (!replay["enabled"].toBool()) throw Failure{"Enable replay before waiting for buffered video."};
+            if (seconds > replay["length"].toInt()) throw Failure{"Requested seconds exceed the configured replay length."};
+            if (replay["seconds"].toDouble() >= seconds) return state;
+        }
         const bool met =
             (condition == "recording.started" && recording["program_active"].toBool() && recording["duration_ms"].toInteger() > 0) ||
             (condition == "recording.idle" && !recording["busy"].toBool()) ||
@@ -275,8 +297,10 @@ QMap<QString, Tool> catalog() {
             const auto image = s.request("/studio/screenshot", args);
             return Object{{"content",Array{Object{{"type","image"},{"mimeType",image["mime_type"]},{"data",image["data"]}}}}};
         }});
-    add({"wait_for", "Wait for a Studio condition, then return status. Check the reported outcome after idle. Default timeout is 10 seconds.",
-        input({{"condition",choice(conditions)}, {"timeoutMs",Object{{"type","integer"},{"minimum",100},{"maximum",25000}}}}, {"condition"}), true,
+    add({"wait_for", "Wait and return status. source.frame requires a source ID. replay.buffered accepts a minimum seconds count (default 1). Check outcomes after idle. Default timeout is 10 seconds.",
+        input({{"condition",choice(conditions)}, {"timeoutMs",Object{{"type","integer"},{"minimum",100},{"maximum",25000}}},
+               {"source",Object{{"type","string"},{"minLength",1},{"maxLength",64}}},
+               {"seconds",Object{{"type","integer"},{"minimum",1},{"maximum",60}}}}, {"condition"}), true,
         [](Studio &s, const Object &args) { return jsonResult(waitFor(s, args)); }});
     add({"quit", "Stop publishing, finalize recordings and exit the selected Studio instance.", input(), false,
         [](Studio &s, const Object &) { return jsonResult(s.request("/commands", {{"command","quit"}})); }});
@@ -317,8 +341,10 @@ Object readResource(Studio &studio, const QString &uri) {
     if (key == "schema") return studioSchema();
     const auto state = studio.state();
     if (key == "state") return state;
-    if (key == "scenes") return {{"scenes",state["scenes"]},{"preview",state["preview"]},{"program",state["program"]}};
-    if (key == "sources") return {{"sources",state["sources"]}};
+    if (key == "scenes") return {{"scenes",state["scenes"]},{"preview",state["preview"]},{"program",state["program"]},
+        {"program_name",state["program_name"]},{"program_background",state["program_background"]},
+        {"program_layers",state["program_layers"]},{"transitioning",state["transitioning"]}};
+    if (key == "sources") return {{"sources",state["sources"]},{"selected_source",state["selected_source"]}};
     return state[key].toObject();
 }
 

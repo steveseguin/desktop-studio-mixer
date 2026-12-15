@@ -310,16 +310,23 @@ void ChatPanel::select(const QString &id) {
     for(int row=0;row<filter_->rowCount();++row){const auto index=filter_->index(row,0);if(index.data(Qt::UserRole).toJsonObject()["id"]==id){list_->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect);break;}}refresh();
 }
 void ChatPanel::jump(){QScopedValueRollback guard(syncingSelection_,true);selected_.clear();list_->clearSelection();list_->setCurrentIndex({});engine.model.setPaused(false);list_->scrollToBottom();refresh();}
-QJsonObject ChatPanel::showComment() {
-    auto m=engine.model.message(selected_);if(m.isEmpty())return {{"error","Select a comment first."}};
+QJsonObject ChatPanel::showComment(const QJsonObject &options) {
+    const auto id=options["id"].toString(selected_);
+    const auto m=engine.model.message(id);
+    if(m.isEmpty())return {{"error",options.contains("id") ? "Comment not found." : "Select a comment first."}};
     if(!engine.health["ready"].toBool())return {{"error","Chat is getting ready."}};
     if(!layer.enabled)return {{"error","Enable the Comments layer first."}};
+    const auto style=options["style"].toString(layer.style);
+    if(!QStringList{"bar","bubble","big"}.contains(style))return {{"error","Choose bar, bubble or big."}};
+    // A rejected show must leave the operator's selection and saved style intact.
+    if(options.contains("id"))select(id);
+    if(style!=layer.style){layer.style=style;if(changed)changed();}
     showClock_.start();frameReceivedMs_=-1;composedMs_=-1;waitingToken_=QUuid::createUuid().toString(QUuid::Id128);requested_=m;
     engine.send({{"op","show"},{"token",waitingToken_},{"message",m},{"style",layer.style}});refresh();return {{"ok",true},{"pending",true},{"token",waitingToken_}};
 }
 void ChatPanel::hideComment(){
     onAir_={};requested_={};waitingToken_.clear();token_.clear();image_={};rendered_={};
-    composed_=false;remainingMs_=0;engine.send({{"op","hide"}});refresh();
+    composed_=false;pinned_=false;remainingMs_=0;engine.send({{"op","hide"}});refresh();
 }
 void ChatPanel::setPrivateBreak(bool enabled){
     privateBreak_=enabled;
@@ -427,11 +434,8 @@ QJsonObject ChatPanel::command(const QJsonObject &c) {
         if(!practice(c["enabled"].toBool(),c["acknowledgeOutput"].toBool()))return fail("Practice chat is unavailable.");
     } else if(op=="chat.messages")return {{"messages",engine.model.messages()},{"pending",engine.model.pendingCount()}};
     else if(op=="chat.select"){if(!c["id"].toString().isEmpty()&&engine.model.message(c["id"].toString()).isEmpty())return fail("Comment not found.");select(c["id"].toString());}
-    else if(op=="chat.show") {
-        if(c.contains("id")){if(engine.model.message(c["id"].toString()).isEmpty())return fail("Comment not found.");select(c["id"].toString());}
-        if(c.contains("style")){if(!QStringList{"bar","bubble","big"}.contains(c["style"].toString()))return fail("Choose bar, bubble or big.");layer.style=c["style"].toString();if(changed)changed();}
-        return showComment();
-    } else if(op=="chat.hide")hideComment();
+    else if(op=="chat.show")return showComment(c);
+    else if(op=="chat.hide")hideComment();
     else if(op=="chat.keep"){if(onAir_.isEmpty())return fail("No comment is on screen.");pinned_=c["enabled"].toBool(true);remainingMs_=10000;}
     else if(op=="chat.inject") {
         if(!engine.settings.practice || !engine.health["ready"].toBool())return fail("Injection is only available when practice chat is ready.");

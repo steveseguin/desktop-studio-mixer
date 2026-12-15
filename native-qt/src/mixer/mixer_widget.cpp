@@ -1513,8 +1513,7 @@ struct MixerWidget::Impl {
         });
         QObject::connect(duplicate, &QPushButton::clicked, q, [this] {
             if (scenes.size() >= 64) { message("A show supports up to 64 scenes."); return; }
-            Scene scene = preview(); scene.id = newId(); scene.name += " copy"; scenes.push_back(scene);
-            selectedScene = static_cast<int>(scenes.size())-1; rebuild(); changed();
+            duplicateScene(selectedScene);
         });
         QObject::connect(rename, &QPushButton::clicked, q, [this] {
             bool ok; const auto name = QInputDialog::getText(q, "Rename scene", "Scene name", QLineEdit::Normal, preview().name, &ok);
@@ -1637,7 +1636,7 @@ struct MixerWidget::Impl {
             }
         });
         QObject::connect(add, &QPushButton::clicked, q, [this] { addSourceDialog(); });
-        QObject::connect(remove, &QPushButton::clicked, q, [this] { removeSource(); });
+        QObject::connect(remove, &QPushButton::clicked, q, [this] { removeSource(selectedSource); });
         QObject::connect(interact, &QPushButton::clicked, q, [this] {
             auto item = source(selectedSource); if (!item) return;
             if (!item->invite.isEmpty()) showInvite(item);
@@ -1983,6 +1982,15 @@ struct MixerWidget::Impl {
         painter.end();
         icon.setDevicePixelRatio(2);
         return QIcon(icon);
+    }
+    void duplicateScene(int index, const QString &name = {}) {
+        Scene copy = scenes[index];
+        copy.id = newId();
+        copy.name = name.isEmpty() ? copy.name.left(251) + " copy" : name;
+        scenes.push_back(std::move(copy));
+        selectedScene = int(scenes.size()) - 1;
+        rebuild();
+        changed();
     }
     void rebuild() {
         rebuilding = true; sceneList->clear();
@@ -2633,8 +2641,8 @@ struct MixerWidget::Impl {
         item->error.clear(); item->peak = 0;
     }
 
-    void removeSource() {
-        auto item = source(selectedSource); if (!item) return;
+    void removeSource(const QString &id) {
+        auto item = source(id); if (!item) return;
         const bool usedOnProgram = std::any_of(program.layers.begin(), program.layers.end(), [&](const auto &layer) { return layer.source == item->id && layer.visible && item->admitted; });
         if (studioMode && (usedOnProgram || (fading && std::any_of(previous.layers.begin(), previous.layers.end(), [&](const auto &layer) { return layer.source == item->id && layer.visible && item->admitted; })))) {
             message("Take a scene without this source before removing it from the show."); return;
@@ -2647,7 +2655,8 @@ struct MixerWidget::Impl {
         item->onProgram = false;
         if (auto output = item->guestReturn.exchange({})) QThreadPool::globalInstance()->start([output] { output->stop(); });
         stopSource(item);
-        selectedSource.clear(); rebuild(); changed();
+        if (selectedSource == item->id) selectedSource.clear();
+        rebuild(); changed();
     }
 
     void populateMonitorDevices(const std::vector<MonitorDevice> &devices) {
@@ -4084,7 +4093,13 @@ QJsonObject MixerWidget::controlState() const {
     };
     for (const auto &s : i.scenes) scenes.append(QJsonObject{{"id", s.id}, {"name", s.name},
         {"background", s.background.name(QColor::HexArgb)}, {"layers", layers(s)}});
-    for (const auto &s : i.sources) sources.append(QJsonObject{{"id", s->id}, {"name", s->name}, {"kind", s->kind},
+    for (const auto &s : i.sources) {
+        // Static images don't increment the capture counter. Media can also
+        // have decoded frames queued before its first picture is presented.
+        bool hasFrame;
+        { std::lock_guard lock(s->imageMutex); hasFrame = !s->image.isNull(); }
+        sources.append(QJsonObject{{"id", s->id}, {"name", s->name}, {"kind", s->kind},
+        {"has_frame", hasFrame},
         {"has_audio", s->hasAudio()}, {"gain", s->gain.load()}, {"muted", s->muted.load()},
         {"voiceRole", voiceRoles.at(s->voiceRole.load())},
         {"followsScene", s->followsScene.load()}, {"monitored", s->monitored.load()},
@@ -4100,6 +4115,7 @@ QJsonObject MixerWidget::controlState() const {
         {"returnMode", s->returnMode}, {"admitted", s->admitted.load()},
         {"paused", s->mediaPaused}, {"loop", s->mediaLoop}, {"restartOnTake",s->mediaRestartOnTake},
         {"positionMs",s->media ? qint64(s->media->positionMs()) : 0}, {"durationMs",s->media ? qint64(s->media->durationMs()) : 0}});
+    }
     QJsonArray monitorDevices;
     QJsonArray isoRecordings;
     QJsonArray audioChoices;
@@ -4111,7 +4127,9 @@ QJsonObject MixerWidget::controlState() const {
     for (int n = 0; n < i.monitorDevice->count(); ++n) monitorDevices.append(QJsonObject{
         {"id", i.monitorDevice->itemData(n, Qt::UserRole+1).toString()}, {"name", i.monitorDevice->itemText(n)}, {"available", i.monitorDevice->itemData(n).toInt() >= -1}});
     return {{"scenes", scenes}, {"sources", sources}, {"preview", i.preview().id}, {"program", i.program.id}, {"chat",i.chatPanel->state()},
+        {"program_name", i.program.name}, {"program_background", i.program.background.name(QColor::HexArgb)},
         {"program_layers", layers(i.program)}, {"transitioning", i.fading},
+        {"selected_source", i.selectedSource}, {"guest_returns", i.guestReturnEnabled->isChecked()},
         {"mode", i.studioMode ? "studio" : "single"}, {"layout", property("workspaceLayout").toString()},
         {"canvas", QJsonObject{{"width", i.Width}, {"height", i.Height}, {"fps", i.canvasFps},
             {"format", i.canvasFormat->currentIndex()}, {"renderer", i.renderer->currentIndex() == 0 ? "gpu" : "cpu"},
@@ -4139,6 +4157,19 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
     const auto fail = [](const QString &why) { return QJsonObject{{"error", why}}; };
     if (!i.running) return fail("Mixer is shutting down");
     if (command == "layout.import") return i.importLayoutCommand(c);
+    if (command == "chat.layer.set") {
+        if (c.size() == 1) return fail("Supply an enabled state or a layer position");
+        auto data = i.chatPanel->layer.json();
+        for (auto it = c.begin(); it != c.end(); ++it)
+            if (it.key() != "command") data[it.key()] = it.value();
+        CommentsLayer layer;
+        if (!CommentsLayer::read(data, layer)) return fail("Keep the Comments layer inside the video.");
+        i.chatPanel->layer = layer;
+        i.chatPanel->refresh();
+        i.rebuildSources();
+        i.changed();
+        return {{"ok", true}, {"layer", layer.json()}};
+    }
     if (command.startsWith("chat.")) return i.chatPanel->command(c);
     const auto sceneIndex = [&](const QString &id) {
         for (int n = 0; n < int(i.scenes.size()); ++n) if (i.scenes[n].id == id) return n;
@@ -4157,13 +4188,22 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
         i.takeScene(c["transition"] == "fade");
     } else if (command.startsWith("scene.")) {
         const int n = sceneIndex(c["id"].toString()); if (n < 0) return fail("Scene not found");
+        if (command == "scene.duplicate") {
+            if (i.scenes.size() >= 64) return fail("A show supports at most 64 scenes");
+            i.duplicateScene(n, c["name"].toString().trimmed());
+            result["id"] = i.preview().id;
+            return result;
+        }
         if (command == "scene.select") { i.selectedScene = n; }
         else if (command == "scene.rename") i.scenes[n].name = c["name"].toString().trimmed();
         else if (command == "scene.background") {
             QColor color(c["color"].toString()); if (!color.isValid()) return fail("Invalid color"); i.scenes[n].background = color;
         } else if (command == "scene.remove") {
             if (i.scenes.size() == 1) return fail("Keep at least one scene");
-            i.scenes.erase(i.scenes.begin()+n); i.selectedScene = std::min(i.selectedScene, int(i.scenes.size())-1);
+            i.scenes.erase(i.scenes.begin()+n);
+            // Removing an earlier row must not switch Preview (or live Program in single mode).
+            if (n < i.selectedScene) --i.selectedScene;
+            else if (n == i.selectedScene) i.selectedScene = std::min(n, int(i.scenes.size())-1);
         } else return fail("Unknown scene command");
         i.rebuild(); i.changed();
     } else if (command == "guest.invite") {
@@ -4228,7 +4268,7 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
     } else if (command == "source.remove" || command == "source.reconnect") {
         auto s = i.source(c["id"].toString()); if (!s) return fail("Source not found");
         if (command == "source.remove") {
-            i.selectedSource = s->id; i.removeSource();
+            i.removeSource(s->id);
             if (i.source(s->id)) return fail("Take the source off Program before removing it");
         } else { s->browserRestarts.clear(); i.stopSource(s); i.startSource(s); }
     } else if (command.startsWith("layer.")) {
@@ -4237,7 +4277,11 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
         if (n < 0) return fail("Scene not found");
         auto &layers = i.scenes[n].layers;
         auto found = std::find_if(layers.begin(), layers.end(), [&](const auto &l) { return l.source == s->id; });
-        if (command == "layer.order") {
+        if (command == "layer.remove") {
+            if (found == layers.end()) return fail("Layer not found");
+            if (found->locked) return fail("Unlock the layer before removing it");
+            layers.erase(found);
+        } else if (command == "layer.order") {
             if (found == layers.end() || c["index"].toInt() >= int(layers.size())) return fail("Layer or index not found");
             if (found->locked) return fail("Unlock the layer before moving it");
             const auto copy = *found; layers.erase(found); layers.insert(layers.begin()+c["index"].toInt(), copy);

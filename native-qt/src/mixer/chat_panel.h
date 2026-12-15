@@ -76,7 +76,7 @@ private:
     QTimer timer_;
     void select(const QString &id);
     void jump();
-    QJsonObject showComment();
+    QJsonObject showComment(const QJsonObject &options = {});
     bool practice(bool enabled, bool acknowledged = false);
 };
 }
