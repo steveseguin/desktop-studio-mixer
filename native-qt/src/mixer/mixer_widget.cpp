@@ -406,10 +406,12 @@ struct MixerWidget::Impl {
         QColor background;
         std::vector<CompositionKey> layers;
         QImage image;
+        // Preview, Program and fades can reuse the same finished picture.
+        QString renderer = "pending";
+        QString error;
     };
     // Bounded to Preview, Program and the outgoing transition scene.
     std::array<CompositionCache, 3> compositions;
-    QString programRenderer = "pending", compositorError;
     QListWidget *sceneList = nullptr, *sourceList = nullptr;
     QComboBox *workspaceChoice=nullptr;
     QTabBar *inspectorTabs=nullptr;
@@ -528,6 +530,15 @@ struct MixerWidget::Impl {
     Layer *selectedLayer() {
         for (auto &layer : preview().layers) if (layer.source == selectedSource) return &layer;
         return nullptr;
+    }
+    bool canvasEditable(const Layer &layer) {
+        if ((!studioMode && privateBreak) || layer.locked || !layer.visible || layer.opacity <= 0) return false;
+        const auto item = source(layer.source);
+        return item && item->hasVideo() && (studioMode || item->admitted);
+    }
+    QRectF canvasSelection() {
+        const auto *layer = selectedLayer();
+        return layer && canvasEditable(*layer) ? layer->rect : QRectF();
     }
     void changed() {
         if (loading) return;
@@ -918,8 +929,9 @@ struct MixerWidget::Impl {
             const auto d=core->getOutputStatus().destinations;
             if (d.size()!=2) {dialog.reject();return;}
             for(int n=0;n<2;++n) {
-                info[n]->setText(QString("%1. %2\n%3 · %4 reconnects · %5 video packets").arg(n+1).arg(QString::fromStdString(d[n].label),
-                    QString::fromStdString(d[n].message)).arg(d[n].reconnects).arg(d[n].videoPackets));
+                const auto counts=studioText("Reconnects %1 · Video packets %2").arg(d[n].reconnects).arg(d[n].videoPackets);
+                info[n]->setText(QString("%1. %2\n%3 · %4").arg(n+1).arg(QString::fromStdString(d[n].label),
+                    QString::fromStdString(d[n].message),counts));
                 toggle[n]->setText(studioText(d[n].enabled?"Stop destination %1":"Restart destination %1").arg(n+1));
                 toggle[n]->setEnabled(d[n].enabled ? d[1-n].enabled : d[n].state==output::State::Stopped);
             }
@@ -1501,6 +1513,7 @@ struct MixerWidget::Impl {
         sourceList->setDefaultDropAction(Qt::CopyAction);
         previewView->setAcceptDrops(true);previewView->dragSource=sourceList;
         previewView->dropped=[this](const QString &id,QPointF pos) {
+            if (!studioMode && privateBreak) return false;
             const auto s=source(id);
             if(!s || !s->hasVideo() || s->kind=="chat" || (!studioMode && !s->admitted)) {
                 message(studioText("Choose a picture. Backstage guests can be placed in Preview."));return false;
@@ -1683,15 +1696,14 @@ struct MixerWidget::Impl {
         });
         previewView->pressed = [this](QPointF point) {
             draggingLayer = false; resizeCorner = -1;
-            if (auto *layer = selectedLayer(); layer && layer->visible && !layer->locked) {
+            if (auto *layer = selectedLayer(); layer && canvasEditable(*layer)) {
                 const auto bounds = previewView->viewport(); const auto rect = layer->rect;
                 const std::array<QPointF,4> corners{rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()};
                 for (int i = 0; i < 4; ++i) if (std::abs(corners[i].x()-point.x())*bounds.width() <= 9 && std::abs(corners[i].y()-point.y())*bounds.height() <= 9) resizeCorner = i;
                 if (resizeCorner >= 0) { draggingLayer = true; dragRect = rect; dragStart = point; return; }
             }
             for (auto it = preview().layers.rbegin(); it != preview().layers.rend(); ++it) {
-                const auto item = source(it->source);
-                if (!it->locked && it->visible && it->opacity > 0 && item && item->hasVideo() && it->rect.contains(point)) {
+                if (it->rect.contains(point) && canvasEditable(*it)) {
                     selectedSource = it->source; dragRect = it->rect; dragStart = point; draggingLayer = true;
                     rebuildSources(); syncInspector(); break;
                 }
@@ -1699,7 +1711,7 @@ struct MixerWidget::Impl {
         };
         previewView->dragged = [this](QPointF point) {
             if (!draggingLayer) return;
-            if (auto *layer = selectedLayer(); layer && !layer->locked) {
+            if (auto *layer = selectedLayer(); layer && canvasEditable(*layer)) {
                 const auto delta = point-dragStart;
                 auto snapCoordinate = [this](double value, bool horizontal) {
                     if (!snap->isChecked() || QApplication::keyboardModifiers().testFlag(Qt::AltModifier)) return value;
@@ -3369,8 +3381,7 @@ struct MixerWidget::Impl {
         if (keys.size() == 1 && keys[0].opacity == 1.0 &&
             keys[0].target == QRectF(0, 0, Width, Height) &&
             keys[0].crop == QRectF(0,0,Width,Height) && frames[0].size() == QSize(Width, Height) && frames[0].format() == QImage::Format_RGB32) {
-            cached = {scene.background, std::move(keys), frames[0]};
-            if (slot == 1) { programRenderer = "passthrough"; compositorError.clear(); }
+            cached = {scene.background, std::move(keys), frames[0], "passthrough", {}};
             return cached.image;
         }
         if (renderer->currentIndex() == 0) {
@@ -3383,13 +3394,12 @@ struct MixerWidget::Impl {
             }
             auto image = gpu[slot].compose({Width, Height}, scene.background, layers);
             if (!image.isNull()) {
-                if (slot == 1) { programRenderer = "gpu"; compositorError.clear(); }
-                cached = {scene.background, std::move(keys), std::move(image)}; return cached.image;
+                cached = {scene.background, std::move(keys), std::move(image), "gpu", {}};
+                return cached.image;
             }
             if (!gpu[slot].error().isEmpty()) message(gpu[slot].error());
         }
         QImage image(Width, Height, scene.background.alpha() == 255 ? QImage::Format_RGB32 : QImage::Format_ARGB32_Premultiplied);
-        if (slot == 1) { programRenderer = "cpu"; compositorError = renderer->currentIndex() == 0 ? gpu[slot].error() : QString(); }
         image.fill(scene.background);
         QPainter painter(&image); painter.setRenderHint(QPainter::SmoothPixmapTransform);
         for (size_t i = 0; i < keys.size(); ++i) {
@@ -3403,7 +3413,8 @@ struct MixerWidget::Impl {
             painter.drawImage(keys[i].target, pixels, keys[i].crop);
         }
         painter.end();
-        cached = {scene.background, std::move(keys), std::move(image)};
+        cached = {scene.background, std::move(keys), std::move(image), "cpu",
+                  renderer->currentIndex() == 0 ? gpu[slot].error() : QString()};
         return cached.image;
     }
     QImage composeProgram() {
@@ -3493,19 +3504,10 @@ struct MixerWidget::Impl {
                 if (item->browserPresentAt < tick) item->browserPresentAt = tick+BrowserFrameInterval100ns;
             }
         }
-        if (studioMode && previewView->isVisible()) {
-            const auto item = source(selectedSource);
-            const auto selection = item && item->hasVideo() && selectedLayer() ? selectedLayer()->rect : QRectF();
-            previewView->present(compose(preview(), 0), selection);
-        }
+        if (studioMode && previewView->isVisible()) previewView->present(compose(preview(), 0), canvasSelection());
         const QImage frame = composeProgram();
         if (studioMode) programView->present(frame);
-        else if (previewView->isVisible()) {
-            const auto item = source(selectedSource);
-            const auto layer = selectedLayer();
-            const auto selection = item && item->hasVideo() && layer && layer->visible && layer->opacity > 0 ? layer->rect : QRectF();
-            previewView->present(frame, selection);
-        }
+        else if (previewView->isVisible()) previewView->present(frame, canvasSelection());
         if (outputView) outputView->present(frame);
         recorder.submit(frame, tick);
         if(memoryRecorder.active())memoryRecorder.submit(frame,tick);
@@ -4015,7 +4017,7 @@ QImage MixerWidget::captureCanvas(const QString &target) {
     if (target == "window") {
         // Hidden canvases skip normal repaint work. Populate them on demand so
         // a windowless app screenshot still shows current Program/Preview.
-        i.previewView->present(i.studioMode ? i.compose(i.preview(), 0) : frame);
+        i.previewView->present(i.studioMode ? i.compose(i.preview(), 0) : frame, i.canvasSelection());
         i.programView->present(frame);
     }
     return frame;
@@ -4079,7 +4081,7 @@ QJsonObject MixerWidget::controlState() const {
         {"mode", i.studioMode ? "studio" : "single"}, {"layout", property("workspaceLayout").toString()},
         {"canvas", QJsonObject{{"width", i.Width}, {"height", i.Height}, {"fps", i.canvasFps},
             {"format", i.canvasFormat->currentIndex()}, {"renderer", i.renderer->currentIndex() == 0 ? "gpu" : "cpu"},
-            {"active_renderer", i.programRenderer}, {"renderer_error", i.compositorError}}},
+            {"active_renderer", i.compositions[1].renderer}, {"renderer_error", i.compositions[1].error}}},
         {"replay",QJsonObject{{"enabled",i.replayArmed},{"seconds",i.replay ? i.replay->seconds():0},{"length",i.replayLength},
             {"shared",bool(i.replay && i.replayShared)},{"saving",i.clipPending},{"status",i.clipStatus},
             {"encoder",i.replayArmed?(i.replayShared?i.recorder.encoder():i.memoryRecorder.encoder()):QString()}}},

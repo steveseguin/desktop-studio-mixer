@@ -61,6 +61,13 @@ private:
     QString selected_, token_, waitingToken_;
     QJsonObject onAir_, requested_;
     QImage image_;
+    struct CommentCache {
+        qint64 cardKey = 0, backgroundKey = 0;
+        QRectF target;
+        QSize canvas;
+        int top = 0;
+        QImage overlay, composite, spare;
+    } rendered_;
     bool privateBreak_ = false, composed_ = false, pinned_ = false;
     int remainingMs_ = 0, practiceIndex_ = 0;
     QElapsedTimer clock_, practiceClock_;

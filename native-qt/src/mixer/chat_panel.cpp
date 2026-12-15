@@ -241,7 +241,15 @@ ChatPanel::ChatPanel(QWidget *parent) : QWidget(parent),engine(this) {
     auto styleRow=new QHBoxLayout;tray->addLayout(styleRow);styles_=new QButtonGroup(this);styles_->setExclusive(true);
     for(const auto &name:QStringList{"Bar","Bubble","Big"}) {auto button=new QPushButton(studioText(name.toUtf8().constData()),tray_);button->setCheckable(true);button->setProperty("chatStyle",name.toLower());button->setAccessibleName(studioText(name.toUtf8().constData()));styles_->addButton(button);styleRow->addWidget(button);
         connect(button,&QPushButton::clicked,this,[this,button]{layer.style=button->property("chatStyle").toString();card_->style=layer.style;card_->update();if(changed)changed();});}
-    previewScroll_=new QScrollArea(tray_);previewScroll_->setWidgetResizable(true);previewScroll_->setFrameShape(QFrame::NoFrame);previewScroll_->setFixedHeight(110);previewScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);previewScroll_->setFocusPolicy(Qt::StrongFocus);previewScroll_->setAccessibleName(studioText("Private comment preview"));tray->addWidget(previewScroll_);
+    previewScroll_=new QScrollArea(tray_);
+    previewScroll_->setObjectName("privateCommentPreview");
+    previewScroll_->setWidgetResizable(true);
+    previewScroll_->setFrameShape(QFrame::NoFrame);
+    previewScroll_->setFixedHeight(64);
+    previewScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    previewScroll_->setFocusPolicy(Qt::StrongFocus);
+    previewScroll_->setAccessibleName(studioText("Private comment preview"));
+    tray->addWidget(previewScroll_);
     card_=new ChatCard(previewScroll_);previewScroll_->setWidget(card_);
     auto actions=new QHBoxLayout;tray->addLayout(actions);
     show_=new QPushButton(studioText("Show on screen"),tray_);show_->setObjectName("showComment");show_->setMinimumHeight(44);actions->addWidget(show_,1);
@@ -309,13 +317,70 @@ QJsonObject ChatPanel::showComment() {
     showClock_.start();frameReceivedMs_=-1;composedMs_=-1;waitingToken_=QUuid::createUuid().toString(QUuid::Id128);requested_=m;
     engine.send({{"op","show"},{"token",waitingToken_},{"message",m},{"style",layer.style}});refresh();return {{"ok",true},{"pending",true},{"token",waitingToken_}};
 }
-void ChatPanel::hideComment(){onAir_={};requested_={};waitingToken_.clear();token_.clear();image_={};composed_=false;remainingMs_=0;engine.send({{"op","hide"}});refresh();}
-void ChatPanel::setPrivateBreak(bool enabled){privateBreak_=enabled;if(enabled)composed_=false;}
+void ChatPanel::hideComment(){
+    onAir_={};requested_={};waitingToken_.clear();token_.clear();image_={};rendered_={};
+    composed_=false;remainingMs_=0;engine.send({{"op","hide"}});refresh();
+}
+void ChatPanel::setPrivateBreak(bool enabled){
+    privateBreak_=enabled;
+    if(enabled){composed_=false;rendered_={};}
+}
 void ChatPanel::compose(QImage &frame,bool privateBreak) {
-    setPrivateBreak(privateBreak);composed_=false;
-    if(privateBreak || !layer.enabled || onAir_.isEmpty() || image_.isNull())return;
-    QPainter painter(&frame);painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    const auto &r=layer.rect;painter.drawImage(QRectF(r.x()*frame.width(),r.y()*frame.height(),r.width()*frame.width(),r.height()*frame.height()),image_);composed_=true;if(composedMs_<0&&showClock_.isValid())composedMs_=showClock_.elapsed();
+    setPrivateBreak(privateBreak);
+    composed_=false;
+    if(privateBreak || !layer.enabled || onAir_.isEmpty() || image_.isNull()) {
+        if(rendered_.cardKey) rendered_={};
+        return;
+    }
+
+    // The chat worker sends a 720p snapshot. Scale it and premultiply its
+    // alpha only when the card, destination or output resolution changes.
+    const auto &r=layer.rect;
+    const QRectF target(r.x()*frame.width(),r.y()*frame.height(),r.width()*frame.width(),r.height()*frame.height());
+    if(rendered_.cardKey!=image_.cacheKey() || rendered_.target!=target || rendered_.canvas!=frame.size()) {
+        rendered_={};
+        QImage scaled(frame.size(),QImage::Format_ARGB32_Premultiplied);
+        if(scaled.isNull()) return;
+        scaled.fill(Qt::transparent);
+        QPainter painter(&scaled);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(target,image_);
+        painter.end();
+
+        // Most of a comment snapshot is transparent. Keep only the rows
+        // containing the card, including partially transparent shadows.
+        const auto emptyRow=[&scaled](int y) {
+            auto row=reinterpret_cast<const QRgb *>(scaled.constScanLine(y));
+            return std::all_of(row,row+scaled.width(),[](QRgb pixel){return qAlpha(pixel)==0;});
+        };
+        int bottom=scaled.height();
+        while(rendered_.top<bottom && emptyRow(rendered_.top)) ++rendered_.top;
+        while(bottom>rendered_.top && emptyRow(bottom-1)) --bottom;
+        if(bottom>rendered_.top) rendered_.overlay=scaled.copy(0,rendered_.top,scaled.width(),bottom-rendered_.top);
+        rendered_.cardKey=image_.cacheKey();
+        rendered_.target=target;
+        rendered_.canvas=frame.size();
+    }
+
+    // Preview and Program can share the background. Never paint into it or
+    // into a picture still held by a recorder, output or another consumer.
+    const auto key=frame.cacheKey();
+    if(key!=rendered_.backgroundKey || rendered_.composite.isNull()) {
+        auto &out=rendered_.composite;
+        if(!out.isDetached()) out.swap(rendered_.spare);
+        if(!out.isDetached() || out.size()!=frame.size() || out.format()!=frame.format())
+            out=QImage(frame.size(),frame.format());
+        if(out.isNull()) return;
+        QPainter painter(&out);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.drawImage(0,0,frame);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.drawImage(0,rendered_.top,rendered_.overlay);
+        rendered_.backgroundKey=key;
+    }
+    frame=rendered_.composite;
+    composed_=true;
+    if(composedMs_<0 && showClock_.isValid()) composedMs_=showClock_.elapsed();
 }
 bool ChatPanel::confirmPracticeOutput(){
     if(!engine.settings.practice||practiceAcknowledged)return true;
@@ -379,7 +444,7 @@ void ChatPanel::refresh() {
     const bool compact=window()->height()<850;
     if(property("compactChat").isNull()||property("compactChat").toBool()!=compact){
         setProperty("compactChat",compact);layout()->setSpacing(compact?4:8);layout()->setContentsMargins(12,compact?6:10,12,compact?6:10);
-        tray_->layout()->setSpacing(compact?4:8);feedControls_->layout()->setSpacing(compact?4:8);previewScroll_->setFixedHeight(compact?64:110);
+        tray_->layout()->setSpacing(compact?4:8);feedControls_->layout()->setSpacing(compact?4:8);
     }
     setup_->setVisible(setupOpen_||(engine.settings.channels.isEmpty()&&!engine.settings.practice));
     const bool firstRun=engine.settings.channels.isEmpty()&&!engine.settings.practice;
@@ -456,6 +521,13 @@ void ChatPanel::refresh() {
             remove->setAccessibleName(studioText("Remove channel")+": "+label);remove->setToolTip(remove->accessibleName());
         }
         chipsState_=channels;
+    }
+    if(tray_->isVisible()) {
+        // Let a short donation and its text fit together. Reserve a second
+        // row for the feed before spending extra height on the private card.
+        const int extra=height()-layout()->minimumSize().height()-list_->minimumHeight();
+        const int desired=std::clamp(previewScroll_->minimumHeight()+extra,64,110);
+        if(previewScroll_->minimumHeight()!=desired) previewScroll_->setFixedHeight(desired);
     }
 }
 }

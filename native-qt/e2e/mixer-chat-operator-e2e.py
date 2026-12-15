@@ -45,10 +45,23 @@ try:
     until(lambda:chat()['on_screen'],'on screen')
     card=np.asarray(image('program','tip.png'))
     assert chat()['on_air']['id']==b['id'] and np.count_nonzero(card!=before)>4000
+    command('chat.keep',enabled=True)
+    command('scene.select',id=green)
+    switched=np.asarray(image('program','tip-green.png'))
+    assert switched[80,80,1]>150 and np.count_nonzero(switched[280:,:,0]>150)>100
+    command('scene.select',id=red)
+    assert np.array_equal(card,np.asarray(image('program','tip-return.png')))
+    command('canvas.set',format=2,renderer='cpu')
+    resized=np.asarray(image('program','tip-1080.png'))
+    assert np.abs(card.astype(np.int16)-resized).mean()<2
+    command('canvas.set',format=0,renderer='cpu')
     command('production.set',privateBreak=True)
     until(lambda:chat()['hidden_by_private_break'] and not chat()['on_screen'],'private break')
     slate=np.asarray(image('program','slate.png'))
     assert np.count_nonzero(card!=slate)>40000
+    command('production.set',privateBreak=False)
+    assert np.array_equal(card,np.asarray(image('program','tip-resume.png')))
+    command('production.set',privateBreak=True)
     command('chat.hide')
     command('production.set',privateBreak=False)
     assert np.array_equal(np.asarray(image('program','clear.png')),before)
