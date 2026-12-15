@@ -17,7 +17,17 @@ title: Using Desktop Studio
 6. Click **Record 10 seconds**. Check the progress and destination, or choose **Stop rehearsal** to finish early. All files stop automatically even if you close Setup. A private break slate or approved comment on Program appears in the recording. Rehearsal never starts a stream.
 7. **Last recording** opens the file summary. Preview video silently, open it in your player to listen, locate the folder or export an MP4 while keeping the MKV. You can also reach the summary under **Tools → Recordings**.
 
-**Compare encoders** uses a generated picture and tone at the current canvas size, frame rate and stream bitrate. It decodes temporary recordings and checks frame delivery, motion and sound. A smaller encoder call time means less time waiting inside the encoder. It does not measure total GPU usage. Run it again under normal game load or after changing hardware or settings. **Use recommendation** applies only to streaming. If two hardware encoders also pass together, **Use both GPUs** assigns one to streaming and one to Program recording and replay. You can change the recording encoder under **Video** when recording and replay are stopped. This choice lasts for the session.
+**Setup** and **Health** flag issues on Program. Watch for empty slots, backstage guests, ended clips and microphones that are muted or quiet. Live video and playing clips trigger a warning after three seconds without a new frame. An intentionally paused clip can stay paused. If a microphone is quiet for five seconds, speak and check the meter. These checks are advisory. They never take a scene or change a mute.
+
+**Compare encoders** makes two independent starts per choice with a generated picture and tone at the current canvas size, frame rate and stream bitrate. Both temporary recordings must pass checks for frame delivery, motion and sound. Startup includes the wait for the first encoded frame. A smaller encoder call time means less time waiting inside the encoder. It does not measure total GPU usage. Run it again under normal game load or after changing hardware or settings. **Use recommendation** applies only to streaming. If two hardware encoders also pass together, **Use both GPUs** assigns one to streaming and one to Program recording and replay. You can change the recording encoder under **Video** when recording and replay are stopped. This choice lasts for the session.
+
+## Run a show from a rundown
+
+1. Prepare scenes for your opening, guests, media and closing. Choose **Tools > Show rundown...** or **Rundown...** in Scenes. Add a title, scene and duration for each segment. A scene can appear more than once. Reorder the rows to see the planned start times.
+2. Enable **Preview & Take**. Choose a segment and click **Stage**. Inspect Preview, check guest admission and listen to the audio mix. Staging leaves the Program picture alone. Audio routing is independent.
+3. Click **Take** to put the scene on Program and start its countdown. Stage the next segment while this one runs. **Over** shows overtime. The clock never advances the show for you.
+
+The show saves the list. Changing the list or reopening the show resets the clock and staged segment. Removing a scene removes its entries from the rundown.
 
 ## Workspaces and replay
 

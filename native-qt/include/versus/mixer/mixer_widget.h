@@ -20,6 +20,7 @@ public:
     bool practiceMode() const;
     QSize canvasSize() const;
     int canvasFrameRate() const;
+    QString chooseEncoder(int bitrate, QString &recording);
     QJsonObject controlState() const;
     QJsonObject controlCommand(const QJsonObject &command);
     QImage captureCanvas(const QString &target);

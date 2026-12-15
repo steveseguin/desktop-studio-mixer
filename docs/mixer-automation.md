@@ -147,15 +147,27 @@ the same executable. The separate Game Capture `server.mjs` is unrelated.
 
 - Start with `desktop_studio_capabilities`. The tool catalog, prompts and `studio://schema` are available with Studio closed. A client can attach using `desktop_studio_attach` with a discovery file path, or select it at startup with `--studio-mcp --discovery <file>`.
 - To rehearse separately, call `desktop_studio_launch` with a fresh absolute `show` path. This starts a windowless Studio by default. Set `headless` to `false` for a visible window. Omitting `show` uses the current user show. Save the returned discovery path to reconnect. Closing the client leaves the app running. Use `desktop_studio_quit` when finished.
-- Read `desktop_studio_status` to get scene and source IDs. The full set of 53 Studio commands is exposed as typed tools. Replace dots with underscores and prefix the command with `desktop_studio_`. For example, `scene.select` becomes `desktop_studio_scene_select`. Pass only the command fields, omitting `command`.
+- Read `desktop_studio_status` to get scene and source IDs. Studio exposes each command as a typed tool. Replace dots with underscores and prefix the command with `desktop_studio_`. For example, `scene.select` becomes `desktop_studio_scene_select`. Pass only the command fields, omitting `command`.
 - Call `desktop_studio_layout_import` with `previewOnly: true` and either an absolute `path` or a `data` string containing layout JSON or a URL. Inspect `slots` and `fits`. Send the same layout with `previewOnly: false` and a `sourceIds` array in slot order. Empty entries create editable titles. The import leaves Program unchanged.
-- In studio mode, select a scene, inspect `desktop_studio_screenshot` with `target` set to `preview`, then take when ready. In single mode, selection changes Program immediately. Screenshots return a PNG of Preview, Program or the app window.
+- In studio mode, select a scene, inspect `desktop_studio_screenshot` with `target` set to `preview`, then take when ready. In single mode, selection changes Program immediately. Screenshot targets include `preview`, `program`, `window`, `setup`, `rundown`, `health` and `encoders`. Each returns a PNG without bringing Studio forward.
 - Use `desktop_studio_voice_set` for voice leveling (`level`), music ducking (`duck`) or a `source` ID paired with `role` set to `auto`, `voice` or `background`.
 - Use `desktop_studio_wait_for` with a `condition` such as `chat.ready`, `chat.shown`, `recording.started`, `recording.idle`, `export.idle` or `output.live`. It returns the current status. Check the reported outcome after an operation becomes idle. The default wait is 10 seconds and `timeoutMs` accepts 100 to 25000.
 
-The server offers 62 tools in total. Read JSON resources under `studio://` for
-`schema`, `state`, `scenes`, `sources`, `recording`, `output`, `replay` and `chat`.
+Read JSON resources under `studio://` for `schema`, `state`, `scenes`, `sources`, `recording`, `output`, `replay`, `chat`, `preflight`, `rundown`, `health` and `encoders`.
 Clients that support prompts can use `preflight`, `review_scene` and `rehearse`.
+
+### Checking and running a show
+
+- Read `studio://preflight` for advisory issues and inspect Program before going live. Source warnings include the affected source when available.
+- Call `desktop_studio_encoder_compare` with streaming, recording and replay stopped. Read `studio://encoders` until `busy` clears. Review the two starts per encoder and the concurrent recording pairs. Comparison never changes settings. Use `desktop_studio_encoder_cancel` to stop early. Compare again after a format or stream bitrate change.
+- Use `desktop_studio_rundown_set` to replace the show’s plan. Supply up to 128 entries. Replace the sample ID below with an existing scene ID. Durations are 1 to 86400 seconds. Send an empty list to clear the plan.
+
+```json
+{"items":[{"scene":"opening","title":"Welcome","seconds":90}]}
+```
+
+- In Studio mode, call `desktop_studio_rundown_stage` with `{"index":0}` to preview the first segment. Inspect Preview and call `desktop_studio_scene_take` when ready. Read `studio://rundown` for zero-based `current` and `staged` indexes. A value of -1 means none. Negative `remaining_seconds` indicates overtime. A scene change always requires an operator action.
+- Monitor `studio://health` during output. A reconnecting RTMP destination retries automatically. For a failed writer, resolve the reported issue, call `desktop_studio_output_destination` with `{"index":2,"enabled":true}` for the second feed, then verify both destinations are live. Destination indexes start at 1.
 
 ### Rehearsing a show
 
@@ -227,10 +239,13 @@ For Windows focus and media checks, run these from `native-qt` with Pillow,
 NumPy, psutil and pywin32 installed. Use a new report directory per run.
 
 ```powershell
+python e2e/mixer-mcp-operator-e2e.py --package $studio --report C:\qa\operator --window-state tray --encoders
 python e2e/mixer-mcp-rehearsal-e2e.py --package $studio --report C:\qa\rehearsal
 python e2e/mixer-mcp-background-e2e.py --package $studio --report C:\qa\background
 python e2e/mixer-chat-recording-e2e.py --package $studio --report C:\qa\record --window-state minimized
 ```
+
+The operator workflow checks staging, overtime, save and reload, stalled media and recovery. The optional `--encoders` flag adds a 1080p60 comparison and cancellation. With MediaMTX available, the native `mixer-dual-rtmp-e2e.py` workflow accepts `STUDIO_PAIR_WRITER_FAILURE=1` to exercise manual retry on a disposable copy of the package.
 
 The rehearsal checks scene editing, show portability, comments and replay.
 The background workflow checks Windows visibility and foreground events across

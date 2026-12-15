@@ -28,6 +28,37 @@
       },
       "required": ["command"]
     },
+    "encoder.compare": {
+      "description":"Start a private H.264 comparison with generated samples at the current canvas and bitrate. Check studio://encoders until busy is false. Never applies settings.",
+      "type":"object","additionalProperties":false,"properties":{"command":{"const":"encoder.compare"}},"required":["command"]
+    },
+    "encoder.cancel": {
+      "description":"Cancel an active comparison without changing encoder settings.",
+      "type":"object","additionalProperties":false,"properties":{"command":{"const":"encoder.cancel"}},"required":["command"]
+    },
+    "rundown.set": {
+      "description": "Replace the planned segments in this show. Use existing scene IDs and planned seconds. Repeated scenes are allowed. A changed list resets staging and timing without taking a scene.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "command": {"const":"rundown.set"},
+        "items": {"type":"array","maxItems":128,"items":{
+          "type":"object","additionalProperties":false,
+          "properties":{
+            "scene":{"type":"string","minLength":1,"maxLength":64},
+            "title":{"type":"string","minLength":1,"maxLength":100},
+            "seconds":{"type":"integer","minimum":1,"maximum":86400}
+          },
+          "required":["scene","title","seconds"]
+        }}
+      },
+      "required":["command","items"]
+    },
+    "rundown.stage": {
+      "description": "Stage a zero-based rundown segment in Studio Preview. Inspect Preview, then use scene.take to start its countdown. Never switches automatically.",
+      "type":"object","additionalProperties":false,
+      "properties":{"command":{"const":"rundown.stage"},"index":{"type":"integer","minimum":0,"maximum":127}},
+      "required":["command","index"]
+    },
     "scene.add": {
       "description": "Create and select a scene. Single canvas mode takes it live.",
       "type": "object",
@@ -745,7 +776,7 @@
       ]
     },
     "output.destination": {
-      "description": "Stop or restart one member of an active RTMP pair. Leave at least one enabled.",
+      "description": "Stop, restart or retry one feed of an active RTMP pair. Use enabled=true to retry a failed writer. Keep a working feed enabled.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -1355,6 +1386,9 @@
           "program",
           "preview",
           "setup",
+          "rundown",
+          "health",
+          "encoders",
           "window"
         ]
       },

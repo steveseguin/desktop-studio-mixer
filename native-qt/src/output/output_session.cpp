@@ -101,6 +101,8 @@ struct Session::Impl {
     mutable std::mutex mutex;
     std::condition_variable ready;
     bool finishing = false; // mutex, recording only
+    bool paired = false; // Set before either destination starts.
+    bool retryFailed = false; // mutex, explicit operator retry only
     std::deque<Packet> queue;
     size_t queuedBytes = 0;
     std::string queueFailure = "Output stalled; reconnecting with fresh media.";
@@ -654,7 +656,20 @@ struct Session::Impl {
             if (final.contains("state") && final["state"].toInt() == int(State::Error)) {
                 setState(State::Error, final["message"].toString().toStdString()); permanentError = true;
             }
-            if (permanentError) { clearQueue(); return; }
+            if (permanentError) {
+                clearQueue();
+                if (!paired) return;
+                // An explicitly rejected destination must not spin or restart
+                // its sibling. Park only this writer until Retry or Stop.
+                std::unique_lock lock(mutex);
+                ready.wait(lock, [&]{return stopping.load() || retryFailed;});
+                if (stopping.load()) return;
+                retryFailed=false;
+                ++crashes;
+                current.state=State::Connecting;
+                current.message="Retrying " + destinationLabel(config);
+                continue;
+            }
             if (stopping.load()) {
                 if (config.protocol == Protocol::Recording && !final["ok"].toBool())
                     setState(State::Error, "Recording could not finish. The existing file was preserved.");
@@ -687,6 +702,7 @@ Session::Session(Config config, MediaConfig media, std::function<void()> request
         // the next regular keyframe instead of interrupting the other feed.
         impl_->requestKeyframe = [] {};
         second_ = std::make_unique<Session>(std::move(second), impl_->media, [] {});
+        impl_->paired = second_->impl_->paired = true;
     }
 }
 Session::~Session() { stop(); }
@@ -704,7 +720,7 @@ bool Session::start() {
         std::lock_guard lock(impl_->mutex);
         if (!impl_->stopping.load()) return true;
         impl_->queue.clear(); impl_->queuedBytes=0;
-        impl_->finishing=false;
+        impl_->finishing=false; impl_->retryFailed=false;
         impl_->restartRequested=false; impl_->suspended=false;
         impl_->stopping=false;
     }
@@ -772,11 +788,15 @@ bool Session::setDestinationEnabled(int index, bool enabled) {
     if (!second_ || index < 0 || index > 1 || impl_->stopping.load()) return false;
     auto &dest = index ? *second_->impl_ : *impl_;
     auto &other = index ? *impl_ : *second_->impl_;
-    if (!enabled && other.suspended.load()) return false;
     {
-        std::lock_guard lock(dest.mutex);
-        if (dest.current.state == State::Error) return false;
-        dest.suspended.store(!enabled);
+        std::scoped_lock lock(dest.mutex,other.mutex);
+        if (!enabled && (other.suspended.load() || other.current.state==State::Error)) return false;
+        if (dest.current.state==State::Error) {
+            if (!enabled || dest.retryFailed) return false;
+            dest.retryFailed=true;
+        } else {
+            dest.suspended.store(!enabled);
+        }
     }
     dest.ready.notify_all();
     return true;

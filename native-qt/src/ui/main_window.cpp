@@ -1,6 +1,5 @@
 ﻿#include "versus/mixer/mixer_widget.h"
 #include <QTabWidget>
-#include "../mixer/encoder_check.h"
 #include "versus/ui/main_window.h"
 #include "versus/ui/studio_preferences.h"
 #include "versus/control/studio_contract.h"
@@ -732,7 +731,7 @@ MainWindow::MainWindow(
             const auto fps=studio->canvasFrameRate();
             const auto kbps=selectedBitrateKbps();
             QString recording;
-            auto chosen=mixer::checkEncoders(this,size,fps,kbps,recording);
+            auto chosen=studio->chooseEncoder(kbps,recording);
             if (chosen.isEmpty()) return;
             if (isLive_ || startInProgress_ || stopInProgress_ || size!=studio->canvasSize() ||
                 fps!=studio->canvasFrameRate() || selectedBitrateKbps()!=kbps) {
@@ -768,6 +767,8 @@ MainWindow::MainWindow(
             const auto config=outputConfigFromUi();
             const auto destination=QString::fromStdString(output::destinationLabel(config)) +
                 (config.secondUrl.empty() ? QString() : studioText(" + second destination"));
+            studio->setProperty("streamBitrate",selectedBitrateKbps());
+            studio->setProperty("streamEncoder",encoderSelect_->currentData());
             studio->setProperty("destination",destination);
             studio->setProperty("destinationCheck",config.protocol==output::Protocol::VdoNinja
                 ? (streamIdInput_->text().trimmed().isEmpty() ? studioText("Set a VDO.Ninja stream ID") : QString())
@@ -1206,6 +1207,10 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
     }
     if ((command == "show.open" || command == "canvas.set") && (isLive_ || startInProgress_ || stopInProgress_ || hasPendingAsyncOperation()))
         return fail("Stop output before changing the show or canvas");
+    if (command == "encoder.compare") {
+        if (isLive_ || startInProgress_ || stopInProgress_ || hasPendingAsyncOperation()) return fail("Wait for output operations to finish.");
+        studio->setProperty("streamBitrate",selectedBitrateKbps());
+    }
     return studio->controlCommand(request);
 }
 

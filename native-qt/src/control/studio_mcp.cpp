@@ -301,7 +301,7 @@ QMap<QString, Tool> catalog() {
         [](Studio &s, const Object &args) { return jsonResult(s.request("/sources/" + args["kind"].toString())); }});
     auto screenshot = studioSchema()["screenshot"].toObject();
     screenshot.remove("required"); // Default target is Program.
-    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview, Setup (fresh read-only view) or the Studio window without showing or focusing it.",
+    add({"screenshot", "Return an app-rendered PNG of Program (default), Preview, Setup, Health, Encoders, Rundown (fresh read-only views) or the Studio window without showing or focusing it.",
         screenshot, true, [](Studio &s, Object args) {
             if (!args.contains("target")) args["target"] = "program";
             const auto image = s.request("/studio/screenshot", args);
@@ -341,6 +341,9 @@ QMap<QString, Tool> catalog() {
 const QMap<QString, QString> resources{
     {"state", "Current Studio state"}, {"schema", "Bundled Studio command contract"},
     {"scenes", "Preview, Program and scene layers"}, {"sources", "Sources in the show"},
+    {"encoders", "Encoder comparison progress and recommendations"},
+    {"preflight", "Advisory Program source, audio and destination checks"},
+    {"health", "Live output warnings, drops and reconnects"}, {"rundown", "Planned segments and operator clock"},
     {"output", "Publishing and destination status"}, {"recording", "Recording and export status"},
     {"replay", "Replay buffer and clip status"}, {"chat", "Chat and featured comment status"}
 };
@@ -361,7 +364,7 @@ Object readResource(Studio &studio, const QString &uri) {
 struct Prompt { QString description, message; };
 const QMap<QString, Prompt> prompts{
     {"preflight", {"Check a show before going live.",
-        "Read Studio status and inspect Preview and Program. Review source errors, audio meters, muted tracks, "
+        "Read studio://preflight and studio://health. Inspect Preview and Program. Review source errors, audio meters, muted tracks, "
         "practice chat, private break, recording space and destination health. List any issues. Do not change the show."}},
     {"rehearse", {"Plan and verify a private recording.",
         "Inspect Setup and the configured recording tracks. Confirm the show, new MKV path and any extra tracks with me. "

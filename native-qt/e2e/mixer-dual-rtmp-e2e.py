@@ -1,6 +1,8 @@
 """Two independent loopback RTMP servers, one shared H.264 encode and a local MKV."""
 from contextlib import ExitStack
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 from studio_mcp import Studio
@@ -14,6 +16,7 @@ else:
     exec(Path(__file__).with_name('mixer-automation-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    target=')[0])
 assert args.mediamtx
 session = ExitStack()
+writer_failure = native and os.environ.get('STUDIO_PAIR_WRITER_FAILURE') == '1'
 
 
 def reject(operation, **fields):
@@ -93,7 +96,17 @@ try:
     elif native:
         window_state = os.environ.get('STUDIO_PAIR_WINDOW', 'headless')
         focus = session.enter_context(ForegroundWatch())
-        studio = session.enter_context(Studio(package, report / 'mcp'))
+        studio_package = package
+        if writer_failure:
+            # Keep the exclusive-open fault local to our own disposable writer.
+            import win32con
+            import win32file
+            folder = session.enter_context(tempfile.TemporaryDirectory(dir=report))
+            studio_package = Path(folder) / 'studio'
+            shutil.copytree(package, studio_package)
+            writer = studio_package / ffmpeg.relative_to(package)
+            assert not writer.samefile(ffmpeg)
+        studio = session.enter_context(Studio(studio_package, report / 'mcp'))
         studio.show.write_bytes(show.read_bytes())
         show = studio.show
         target = studio.launch(window_state)
@@ -112,6 +125,10 @@ try:
     url=lambda i:f'rtmp://127.0.0.1:{rtmp[i]}/studio'
     for fields in [dict(second_url=url(0)),dict(second_url='https://example.invalid'),dict(second_credential='fixture')]:
         reject('output.configure', protocol='rtmp', url=url(0), **fields)
+    if os.environ.get('STUDIO_PAIR_CANVAS'):
+        command('canvas.set', format=int(os.environ['STUDIO_PAIR_CANVAS']))
+    if os.environ.get('STUDIO_PAIR_RECORD_ENCODER'):
+        command('record.encoder', mode=os.environ['STUDIO_PAIR_RECORD_ENCODER'])
     local=report/'local.mkv'
     command('record.start',path=str(local))
     until(lambda:state()['recording']['program_active'],'Recording')
@@ -134,14 +151,26 @@ try:
         check_window(studio, window_state)
     else:
         assert 'fixture1' not in json.dumps(api('/diagnostics'))
+    if native:
+        assert state()['health']['live_destinations'] == 2
+        print('Streaming and recording', state()['output']['encoder'], state()['recording']['encoder'])
+        studio.screenshot('health', 900).save(report / 'pair-live.png')
+        reject('encoder.compare')
     print('both live',destinations())
     a=record(0,'primary',14)
     verify(record(1,'secondary',4))
     b.terminate(); b.wait(10)
     until(lambda:destinations()[1]['state']=='reconnecting','Secondary retry',20)
     assert destinations()[0]['state']=='live' and state()['recording']['program_active']
+    if native:
+        health = state()['health']
+        assert health['enabled_destinations'] == 2 and health['live_destinations'] == 1, health
+        assert any(a['code'] == 'reconnecting' and a['index'] == 2 for a in health['alerts']), health
+        studio.screenshot('health', 900).save(report / 'reconnecting.png')
     server(1)
     until(both,'Secondary recovery',30)
+    if native:
+        assert not any(a['code'] == 'reconnecting' for a in state()['health']['alerts'])
     assert destinations()[0]['reconnects']==0
     verify(a)
     if gui:
@@ -155,6 +184,10 @@ try:
     time.sleep(2)
     command('output.destination',index=1,enabled=False)
     until(lambda:destinations()[0]['state']=='stopped','Primary stop')
+    if native:
+        health = state()['health']
+        assert health['enabled_destinations'] == health['live_destinations'] == 1, health
+        assert not any(a.get('index') == 1 for a in health['alerts'])
     reject('output.destination', index=2, enabled=False)
     assert destinations()[1]['state']=='live' and state()['output']['live']
     command('output.destination',index=1,enabled=True)
@@ -176,6 +209,28 @@ try:
         dialog.set_focus()
         send_keys('{ESC}')
     assert destinations()[0]['state']=='live'
+    if writer_failure:
+        handle = win32file.CreateFile(str(writer), win32con.GENERIC_READ, 0, None,
+                                      win32con.OPEN_EXISTING, 0, None)
+        try:
+            command('output.destination', index=2, enabled=True)
+            until(lambda: destinations()[1]['state'] == 'error', 'Failed writer')
+            before = destinations()[0]
+            assert before['state'] == 'live'
+            reject('output.destination', index=1, enabled=False)
+            alerts = state()['health']['alerts']
+            assert any(a['code'] == 'failed' and a['index'] == 2 and 'FFmpeg' in a['message']
+                       for a in alerts), alerts
+            studio.screenshot('health', 900).save(report / 'retry.png')
+        finally:
+            handle.Close()
+        command('output.destination', index=2, enabled=True)
+        until(both, 'Secondary retry')
+        until(lambda: destinations()[0]['video_packets'] > before['video_packets'], 'Primary progress')
+        assert destinations()[0]['reconnects'] == before['reconnects']
+        assert not any(a['code'] == 'failed' for a in state()['health']['alerts'])
+        studio.screenshot('health', 900).save(report / 'retried.png')
+        print('PASS independent writer failure and manual retry')
     command('output.stop')
     until(lambda:not state()['output']['active'] and not state()['output']['stopping'],'Stop output')
     assert state()['recording']['program_active']

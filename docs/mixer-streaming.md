@@ -52,13 +52,13 @@ In **Output settings**, select RTMP, enter the first server and stream key, and 
 
 Both services receive the same H.264 video, layout, frame rate, bitrate and audio mix. One encoder supplies video to both. Allow upload capacity for both streams plus network overhead. Choose a format both providers accept.
 
-Click **GO LIVE** once. Open **Destinations** to see per-server progress and retries. A disconnected feed automatically retries and waits for a new keyframe. Use **Stop destination** to pause one feed, then **Restart destination** to rejoin. Leave at least one enabled. The main Stop button ends both. The separate **Record** control stays independent.
+Click **GO LIVE** once. Open **Destinations** to see per-server progress and retries. A disconnected feed automatically retries and waits for a new keyframe. Use **Stop destination** to pause one feed, then **Restart destination** to rejoin. If a writer fails to start, open **Health** and resolve the reported problem. Click **Retry destination** on that feed. Studio keeps the other feed running and prevents stopping it while the first is failed or disabled. The main Stop button ends both. The separate **Record** control stays independent.
 
-For automation, pass `second_url` and optionally `second_credential` with `output.configure`. Check `output.destinations` in state. Use `output.destination` with `index` 1 or 2 and `enabled` true or false during the stream.
+For automation, pass `second_url` and optionally `second_credential` with `output.configure`. Check `output.destinations` in state. Use `output.destination` with `index` 1 or 2 and `enabled` true or false during the stream. Send `enabled: true` to retry a failed feed. Read `health.alerts` and confirm the destination returns to `live`.
 
 ## Check recording and streaming together
 
-In **Setup → Compare encoders**, the app records a short moving sample with sound for each candidate. When at least two different hardware encoders pass, it runs the two highest-ranked hardware candidates together at streaming and recording bitrates. **Use both GPUs** is available only if the simultaneous recordings pass. **Use recommendation** changes just the stream. Both RTMP destinations still share one stream encoder. Program recording and Replay can use the second one. This is an optional session choice. Rehearse under your expected game and guest load before a show.
+In **Setup → Compare encoders**, the app records two short moving samples with sound per candidate. It tries each pair of passing hardware encoders together, with the higher-ranked one on streaming and the other on recording. **Use both GPUs** requires at least two seconds of overlapping encoded video and successful playback checks on both files. **Use recommendation** changes just the stream. Both RTMP destinations still share one stream encoder. Program recording and Replay can use the second one. This is an optional session choice. Rehearse under your expected game and guest load before a show.
 
 Open **Health** in the toolbar or Tools to inspect frame delivery, drops, encoder failures, queues and retries. Also check recording time and available disk, replay and source errors. Use **Manage destinations** for individual RTMP feeds.
 
