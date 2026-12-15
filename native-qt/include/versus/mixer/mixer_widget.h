@@ -21,9 +21,9 @@ public:
     QSize canvasSize() const;
     int canvasFrameRate() const;
     QString chooseEncoder(int bitrate, QString &recording);
-    QJsonObject controlState() const;
+    QJsonObject controlState(const QString &resource = {}) const;
     QJsonObject controlCommand(const QJsonObject &command);
-    QImage captureCanvas(const QString &target);
+    QImage captureCanvas(const QString &target, bool expandWarnings = false);
     void setWorkspaceLayout(const QString &layout);
 signals:
     void outputRequested();

@@ -1062,10 +1062,13 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
     if (quitRequested_) return fail("Application is shutting down");
     if (operation == "schema") return studioSchema();
     if (operation == "state") {
-        auto state = studio->controlState();
-        state["headless"] = qApp->property("studioHeadless").toBool();
-        state["window"] = studioWindowStatus();
-        state["system"] = systemResources_;
+        const auto resource = request["resource"].toString();
+        const bool full = resource.isEmpty() || resource == "state";
+        QJsonObject state;
+        if (resource != "output") {
+            state = studio->controlState(full ? QString() : resource);
+            if (!full) return state.isEmpty() ? fail("Unknown Studio resource") : state;
+        }
         const auto outputState = core_->getOutputStatus();
         const bool external = core_->isExternalOutput();
         static const char *outputStates[]{"stopped", "connecting", "live", "reconnecting", "error"};
@@ -1086,6 +1089,10 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
             {"video_playout_ms", outputState.videoPlayoutMs}, {"video_rtx", outputState.videoRtx}, {"audio_red", outputState.audioRed},
             {"retransmitted_packets", qint64(outputState.retransmitted)}, {"repair_cache_misses", qint64(outputState.repairMisses)},
             {"whip_playout_ms", outputWhipPlayoutSpin_->value()}, {"whip_history_ms", outputWhipHistorySpin_->value()}, {"whip_audio_red_requested", outputWhipRedCheck_->isChecked()}};
+        if (!full) return state;
+        state["headless"] = qApp->property("studioHeadless").toBool();
+        state["window"] = studioWindowStatus();
+        state["system"] = systemResources_;
         state["preferences"] = QJsonObject{{"theme", qApp->property("studioTheme").toString()},
             {"language", qApp->property("studioLanguage").toString()},
             {"next_language", QSettings(QSettings::defaultFormat(),QSettings::UserScope,"VDO.Ninja","Video Mixer").value("ui/language", "en").toString()}};
@@ -1094,16 +1101,19 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
     if (operation == "screenshot") {
         const auto error = validateStudioRequest(request, studioSchema()["screenshot"].toObject());
         if (!error.isEmpty()) return fail(error);
+        const auto target = request["target"].toString();
+        const bool expandWarnings = request["expand_warnings"].toBool();
+        if (expandWarnings && target != "health" && target != "setup")
+            return fail("Expand warnings only applies to Setup and Health screenshots");
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now-property("lastControlScreenshot").toLongLong() < 200) return fail("Screenshot rate limit: wait 200 ms");
         setProperty("lastControlScreenshot", now);
-        const auto target = request["target"].toString();
         // Repaint only our widget tree; no desktop/screen/window capture APIs.
         // On first hidden capture Qt has deferred the scroll area's resize.
         // Resolve its geometry before choosing compact or full mixer controls.
         if (target == "window" && !isVisible() && testAttribute(Qt::WA_PendingResizeEvent))
             grab(QRect(0, 0, 1, 1));
-        snapshot = studio->captureCanvas(target);
+        snapshot = studio->captureCanvas(target, expandWarnings);
         if (target == "window") {
             if (!isVisible()) {
                 // QScrollArea queues its scrollbar visibility update after

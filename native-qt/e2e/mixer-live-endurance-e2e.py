@@ -1,4 +1,5 @@
-"""Run a private two-hour desktop session. Use a fresh folder outside the repo.
+"""Run a private desktop session through MCP. Use a fresh folder outside the repo.
+STUDIO_SOAK_SECONDS defaults to two hours. Set STUDIO_PAIR_HTTP=1 for the legacy CLI path.
 Uses two Edge WebRTC peers with generated cameras and audio, two loopback-only
 MediaMTX receivers and the packaged practice chat. Never print an invite.
 """
@@ -147,20 +148,43 @@ try:
     clip=report/'base.mp4'
     made=run([ffmpeg,'-v','error','-y','-f','lavfi','-i','testsrc=s=640x360:r=30','-f','lavfi','-i','sine=frequency=731:sample_rate=48000','-t','12','-c:v','libopenh264','-pix_fmt','yuv420p','-c:a','aac',clip],timeout=40)
     assert made.returncode==0
-    target=cli_call('launch','--headless','--show',str(show))
+    if native:
+        window_state = os.environ.get('STUDIO_PAIR_WINDOW', 'tray')
+        focus = session.enter_context(ForegroundWatch())
+        studio = session.enter_context(Studio(package, report / 'mcp'))
+        studio.show.write_bytes(show.read_bytes())
+        target = studio.launch(window_state)
+        command = studio.call
+
+        def state():
+            return command('status')
+
+        def image(kind, name):
+            studio.screenshot(kind, 640).save(report / name)
+    else:
+        target=cli_call('launch','--headless','--show',str(show))
     root=psutil.Process(target['pid'])
     command('workspace.set',mode='single')
     command('source.add',kind='media',name='Clock',locator=str(clip))
     play()
+    if native:
+        check_window(studio, window_state)
     for t in (2,duration//2,duration-6):verify_piece(local,t)
     summary['complete']=True
     print('PASS',summary['elapsed'],summary['recoveries'])
 finally:
-    if target:
-        try:cli_call('quit');root.wait(30)
-        except Exception:pass
-    for process in readers+servers:
-        if process.poll() is None:process.terminate();process.wait(10)
-    winreg.CloseKey(settings)
+    try:
+        if native:
+            session.close()
+        elif target:
+            cli_call('quit')
+            root.wait(30)
+    finally:
+        for process in readers+servers:
+            if process.poll() is None:process.terminate();process.wait(10)
+        winreg.CloseKey(settings)
     (report/'summary.json').write_text(json.dumps(summary,indent=2))
     assert (hashlib.sha256(user_show.read_bytes()).hexdigest() if user_show.exists() else None)==original_hash
+if native:
+    assert not {target['pid'], studio.server.pid}.intersection(focus.pids)
+    print('PASS private guest workflow with zero foreground events')

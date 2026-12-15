@@ -163,7 +163,9 @@ try:
     until(lambda:destinations()[1]['state']=='reconnecting','Secondary retry',20)
     assert destinations()[0]['state']=='live' and state()['recording']['program_active']
     if native:
-        health = state()['health']
+        entry, = studio.rpc('resources/read', uri='studio://health')['contents']
+        health = json.loads(entry['text'])
+        assert health['fps'] > 0 and health['video_kbps'] > 0, health
         assert health['enabled_destinations'] == 2 and health['live_destinations'] == 1, health
         assert any(a['code'] == 'reconnecting' and a['index'] == 2 for a in health['alerts']), health
         studio.screenshot('health', 900).save(report / 'reconnecting.png')
@@ -234,6 +236,9 @@ try:
     command('output.stop')
     until(lambda:not state()['output']['active'] and not state()['output']['stopping'],'Stop output')
     assert state()['recording']['program_active']
+    if native:
+        health = state()['health']
+        assert health['fps'] == 0 and health['video_kbps'] == 0, health
     command('record.stop')
     until(lambda:not state()['recording']['busy'],'Recording finalized')
     print(decode(local))

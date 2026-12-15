@@ -78,9 +78,9 @@ class Studio:
         assert self.session['headless'] == (state == 'headless')
         return self.session
 
-    def screenshot(self, target, width):
+    def screenshot(self, target, width, **options):
         time.sleep(.24)  # The app limits snapshots to one per 200 ms.
-        result = self.tool('screenshot', target=target, max_width=width)
+        result = self.tool('screenshot', target=target, max_width=width, **options)
         assert not result.get('isError'), result['content'][0].get('text')
         image, = result['content']
         assert image['type'] == 'image' and image['mimeType'] == 'image/png'

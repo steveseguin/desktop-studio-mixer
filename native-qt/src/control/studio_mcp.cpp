@@ -15,6 +15,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <windows.h>
 
 namespace versus::control {
@@ -82,9 +83,15 @@ Target readTarget(const QString &filename) {
 class Studio {
     QNetworkAccessManager network;
     QString selected;
-    Object get(const Target &target, const QString &path, const Object &body = {}, int timeoutMs = 15000) {
+    Object get(const Target &target, const QString &path, const Object &body = {}, int timeoutMs = 15000,
+               const QString &resource = {}) {
         QUrl url = target.base;
         url.setPath(path);
+        if (!resource.isEmpty()) {
+            QUrlQuery query;
+            query.addQueryItem("resource", resource);
+            url.setQuery(query);
+        }
         QNetworkRequest request(url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         if (path != "/health") request.setRawHeader("Authorization", "Bearer " + target.token);
@@ -125,7 +132,11 @@ public:
         return get(target, route, body);
     }
 
-    Object state() { return request("/studio/state"); }
+    Object state(const QString &resource = {}) {
+        const auto target = readTarget(selected);
+        verify(target);
+        return get(target, "/studio/state", {}, 15000, resource);
+    }
 
     Object capabilities() {
         const auto schema = studioSchema();
@@ -352,8 +363,10 @@ Object readResource(Studio &studio, const QString &uri) {
     const auto key = uri.mid(9);
     if (!uri.startsWith("studio://") || !resources.contains(key)) throw Failure{"Unknown Studio resource."};
     if (key == "schema") return studioSchema();
-    const auto state = studio.state();
-    if (key == "state") return state;
+    if (key == "state") return studio.state();
+    // Older servers ignore the query and return the entire state. Keep the
+    // projection here so both versions expose exactly the same MCP resource.
+    const auto state = studio.state(key);
     if (key == "scenes") return {{"scenes",state["scenes"]},{"preview",state["preview"]},{"program",state["program"]},
         {"program_name",state["program_name"]},{"program_background",state["program_background"]},
         {"program_layers",state["program_layers"]},{"transitioning",state["transitioning"]}};

@@ -18,6 +18,7 @@ $cli = "$studio\tools\mcp\studio-cli.mjs"
 $session = node $cli launch --headless --show 'C:\shows\automation.mixer.json' | ConvertFrom-Json
 $discovery = $session.discovery
 node $cli --discovery $discovery status
+node $cli --discovery $discovery status --resource health
 node $cli --discovery $discovery schema
 '{"command":"scene.add","name":"Intro","background":"#183657"}' |
   node $cli --discovery $discovery command --stdin
@@ -154,6 +155,8 @@ the same executable. The separate Game Capture `server.mjs` is unrelated.
 - Use `desktop_studio_wait_for` with a `condition` such as `chat.ready`, `chat.shown`, `recording.started`, `recording.idle`, `export.idle` or `output.live`. It returns the current status. Check the reported outcome after an operation becomes idle. The default wait is 10 seconds and `timeoutMs` accepts 100 to 25000.
 
 Read JSON resources under `studio://` for `schema`, `state`, `scenes`, `sources`, `recording`, `output`, `replay`, `chat`, `preflight`, `rundown`, `health` and `encoders`.
+For frequent updates, poll a single resource. For example, `studio://health` reports `fps`, `video_kbps`, drops, reconnects and live destinations. Frame rate and bitrate are zero off air. Use `studio://state` when you need several sections from the same point in time.
+
 Clients that support prompts can use `preflight`, `review_scene` and `rehearse`.
 
 ### Checking and running a show
@@ -220,6 +223,8 @@ is still visible to Qt. A focused Studio reports `active`. The `window`
 screenshot target renders Studio itself, including current Preview and
 Program, even while hidden. It does not capture other applications.
 
+For a `setup` or `health` screenshot, pass `expand_warnings: true` to show the scrollable warning list. The CLI equivalent is `screenshot setup --expand-warnings --out checks.png`. This affects only that snapshot. Read `studio://preflight` and `studio://health` to include items outside the visible area.
+
 Omitting both launch options keeps the default `headless` session windowless
 for its lifetime. Do not combine `headless: true` with `windowState`.
 For direct desktop launch, use `--studio-window=tray`, `--studio-window=minimized`
@@ -239,11 +244,14 @@ For Windows focus and media checks, run these from `native-qt` with Pillow,
 NumPy, psutil and pywin32 installed. Use a new report directory per run.
 
 ```powershell
+python e2e/mixer-mcp-resources-e2e.py --package $studio --report C:\qa\resources --benchmark
 python e2e/mixer-mcp-operator-e2e.py --package $studio --report C:\qa\operator --window-state tray --encoders
 python e2e/mixer-mcp-rehearsal-e2e.py --package $studio --report C:\qa\rehearsal
 python e2e/mixer-mcp-background-e2e.py --package $studio --report C:\qa\background
 python e2e/mixer-chat-recording-e2e.py --package $studio --report C:\qa\record --window-state minimized
 ```
+
+The resources workflow compares individual resources with full state, inspects a 24-slot layout, then polls counters during recording and decodes the video and audio. Add `--benchmark` for latency and CPU measurements or `--cli` to also exercise the packaged Node CLI.
 
 The operator workflow checks staging, overtime, save and reload, stalled media and recovery. The optional `--encoders` flag adds a 1080p60 comparison and cancellation. With MediaMTX available, the native `mixer-dual-rtmp-e2e.py` workflow accepts `STUDIO_PAIR_WRITER_FAILURE=1` to exercise manual retry on a disposable copy of the package.
 
@@ -260,6 +268,8 @@ uses headless MCP. Set `STUDIO_PAIR_WINDOW=tray` to watch for focus changes
 in tray mode. Use `STUDIO_PAIR_GUI=1` for interactive controls or
 `STUDIO_PAIR_HTTP=1` for the older CLI and HTTP workflow.
 
+For a longer session, `mixer-live-endurance-e2e.py` uses the same package, report and MediaMTX arguments plus Python Playwright and Edge. It connects two synthetic VDO.Ninja guests, features a practice comment, records, saves a replay and recovers a local receiver. Studio runs in the tray through MCP by default. Set `STUDIO_SOAK_SECONDS=70` for a short run. The default is two hours. Check the finished files with `mixer-verify-timeline.py` using the same package and report.
+
 ## HTTP contract
 
 The private discovery file contains port, PID and bearer token. Authenticate with
@@ -270,10 +280,13 @@ The private discovery file contains port, PID and bearer token. Authenticate wit
 |---|---|
 | `GET /studio/schema` | Versioned JSON command/screenshot schemas |
 | `GET /studio/state` | Stable IDs, scenes, layers, source/audio and output state |
+| `GET /studio/state?resource=recording` | Only the recording section, under the original `recording` key |
 | `POST /studio/command` | Command object, e.g. `{"command":"record.stop"}` |
 | `POST /studio/screenshot` | `{"target":"program","max_width":1280}` → PNG base64 and dimensions |
 | `GET /sources/cameras`, `/windows`, `/spout`, `/audio-inputs` | Available device IDs; each path starts `/sources/` |
 | `POST /commands` | Inherited lifecycle commands including `{"command":"quit"}` |
+
+The `resource` query accepts the state resource names listed under MCP. Use `/studio/schema` for the command contract. A filtered response retains its top-level keys. For example, `resource=sources` includes both `sources` and `selected_source`. Older apps may return full state.
 
 Unknown fields, commands and wrong JSON types are rejected before side effects.
 Errors have non-success HTTP status and an `error` string. CLI errors exit nonzero.

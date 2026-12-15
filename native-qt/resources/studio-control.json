@@ -1392,6 +1392,10 @@
           "window"
         ]
       },
+      "expand_warnings": {
+        "type": "boolean",
+        "description": "Expand grouped warnings in a fresh Setup or Health snapshot. Leaves the operator's window unchanged."
+      },
       "max_width": {
         "type": "integer",
         "minimum": 160,

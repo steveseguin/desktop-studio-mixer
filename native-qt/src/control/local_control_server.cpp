@@ -468,7 +468,12 @@ void LocalControlServer::routeRequest(QTcpSocket *socket, const HttpRequest &req
             sendError(socket, 400, "Screenshot already in progress"); return;
         }
         QImage snapshot;
-        const auto result = studioProvider_(operation, doc.object(), snapshot);
+        auto fields = doc.object();
+        if (operation == "state") {
+            const QUrlQuery query(url);
+            fields = QJsonObject{{"resource", query.queryItemValue("resource")}};
+        }
+        const auto result = studioProvider_(operation, fields, snapshot);
         if (!snapshot.isNull()) {
             sendScreenshot(socket, std::move(snapshot), doc.object());
             return;

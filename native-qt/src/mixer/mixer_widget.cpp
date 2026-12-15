@@ -56,6 +56,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTabBar>
@@ -983,8 +984,9 @@ struct MixerWidget::Impl {
         return {{"program",program.id},{"issues",issues},{"ready",issues.isEmpty()}};
     }
     QJsonObject streamHealth() {
-        const auto out=core->getOutputStatus();
-        const auto metrics=core->getStreamMetrics();
+        return streamHealth(core->getOutputStatus(),core->getStreamMetrics());
+    }
+    QJsonObject streamHealth(const output::Status &out,const app::StreamMetrics &metrics) {
         QJsonArray alerts;
         const auto warn=[&](const QString &code, const QString &text, int index=0) {
             QJsonObject issue{{"code",code},{"message",text}};
@@ -1020,20 +1022,80 @@ struct MixerWidget::Impl {
             recorder.remainingSeconds()<int64_t(300*(1+2*recordingPlan.load()->isos.size())))
             warn("disk",studioText("Less than 5 minutes of recording space estimated. Free space or finish recording."));
         return {{"alerts",alerts},{"enabled_destinations",enabled},{"live_destinations",live},
+                {"fps",core->isLive()?metrics.frameRate:0.0},{"video_kbps",core->isLive()?metrics.videoBitrateKbps:0.0},
                 {"queued_bytes",qint64(out.queuedBytes)},{"reconnects",qint64(out.reconnects)},
                 {"dropped_frames",qint64(metrics.videoFramesDropped)},{"encode_failures",qint64(metrics.videoEncodeFailures)}};
     }
-    static QString checkLines(const QJsonArray &issues) {
-        QStringList lines;
-        for (const auto &issue:issues) lines<<issue.toObject()["message"].toString();
-        return lines.join("\n");
-    }
-    void showHealth(QImage *snapshot=nullptr) {
+    // Imported walls can have dozens of empty slots. Keep the actionable
+    // checks and the mixer controls in view without discarding source names.
+    class WarningList final : public QWidget {
+        QLabel *summary = new QLabel;
+        QPushButton *toggle = new QPushButton;
+        QPlainTextEdit *details = new QPlainTextEdit;
+        QJsonArray previous;
+    public:
+        explicit WarningList(QVBoxLayout *box) {
+            box->addWidget(this);
+            auto *layout=new QVBoxLayout(this);
+            layout->setContentsMargins(0,0,0,0);
+            summary->setTextFormat(Qt::PlainText);
+            summary->setWordWrap(true);
+            summary->setStyleSheet("color:#edc378");
+            layout->addWidget(summary);
+            toggle->setAutoDefault(false);
+            toggle->setCheckable(true);
+            layout->addWidget(toggle,0,Qt::AlignLeft);
+            details->setReadOnly(true);
+            details->setAccessibleName(studioText("All warnings"));
+            details->setFixedHeight(details->fontMetrics().lineSpacing()*6+12);
+            details->setTabChangesFocus(true);
+            layout->addWidget(details);
+            connect(toggle,&QPushButton::toggled,this,[this](bool expanded) {
+                details->setVisible(expanded);
+                updateButton();
+            });
+            details->hide();
+            hide();
+        }
+        void expand() {
+            if (!toggle->isHidden() && !toggle->isChecked()) toggle->click();
+        }
+        void updateButton() {
+            toggle->setText(toggle->isChecked() ? studioText("Hide details")
+                : studioText("Review all warnings (%1)").arg(previous.size()));
+        }
+        void setIssues(const QJsonArray &issues) {
+            if (previous==issues) return;
+            previous=issues;
+            QStringList all, lines;
+            QString firstSlot;
+            int empty=0;
+            for (const auto &issue:issues) {
+                const auto row=issue.toObject();
+                const auto message=row["message"].toString().simplified();
+                all<<message;
+                if (row["code"]=="placeholder") {
+                    if (empty==0) firstSlot=message;
+                    ++empty;
+                } else lines<<message;
+            }
+            if (empty==1) lines<<firstSlot;
+            else if (empty>1) lines<<studioText("%1 empty slots on Program. Assign pictures in Guests & slots.").arg(empty);
+            const bool grouped=empty>1 || lines.size()>4;
+            summary->setText(lines.mid(0,4).join("\n"));
+            if (!grouped) toggle->setChecked(false);
+            toggle->setVisible(grouped);
+            updateButton();
+            details->setPlainText(grouped ? all.join("\n") : QString());
+            setVisible(!issues.isEmpty());
+        }
+    };
+    void showHealth(QImage *snapshot=nullptr, bool expandWarnings=false) {
         QDialog dialog(q);dialog.setWindowTitle(studioText("Stream health"));
         auto *box=new QVBoxLayout(&dialog);
         auto *heading=note(box,{});heading->setStyleSheet("font-size:18px;font-weight:600");
         auto *stats=note(box,{});stats->setObjectName("healthStats");
-        auto *action=note(box,{});action->setStyleSheet("color:#edc378");
+        auto *action=new WarningList(box);
         auto *feeds=note(box,{});
         auto *local=note(box,{});
         auto *sourcesInfo=note(box,{});
@@ -1044,10 +1106,10 @@ struct MixerWidget::Impl {
             const auto out=core->getOutputStatus();
             const auto metrics=core->getStreamMetrics();
             const bool active=core->isLive();
-            auto alerts=streamHealth()["alerts"].toArray();
+            auto alerts=streamHealth(out,metrics)["alerts"].toArray();
             const auto checks=preflight()["issues"].toArray();
             for (const auto &issue:checks) if (active || issue.toObject()["code"]!="destination") alerts.append(issue);
-            action->setText(checkLines(alerts)); action->setVisible(!alerts.isEmpty());
+            action->setIssues(alerts);
             heading->setText(active ? q->property("destination").toString()+"   "+elapsedLabel(liveClock) : studioText("Off air"));
             stats->setText(active ? QString("%1 × %2   ·   %3 fps   ·   %4 kbps video\n%5   ·   %6 dropped   ·   %7 encode failures")
                .arg(Width).arg(Height).arg(metrics.frameRate,0,'f',1).arg(qRound(metrics.videoBitrateKbps))
@@ -1077,7 +1139,11 @@ struct MixerWidget::Impl {
         auto *close=new QDialogButtonBox(QDialogButtonBox::Close);box->addWidget(close);
         QObject::connect(close,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         dialog.resize(620,420);
-        if (snapshot) { *snapshot=dialog.grab().toImage(); return; }
+        if (snapshot) {
+            if (expandWarnings) action->expand();
+            *snapshot=dialog.grab().toImage();
+            return;
+        }
         dialog.exec();
     }
     void compareEncoders() {
@@ -3205,7 +3271,7 @@ struct MixerWidget::Impl {
             summary << (plan->isos.size()==1 ? studioText("1 separate video") : studioText("%1 separate videos").arg(plan->isos.size()));
         return summary.join(" · ");
     }
-    void showSetup(QImage *snapshot=nullptr) {
+    void showSetup(QImage *snapshot=nullptr, bool expandWarnings=false) {
         QDialog dialog(q);dialog.setWindowTitle(studioText("Studio setup"));
         auto *outer=new QVBoxLayout(&dialog);
         auto *scroll=new QScrollArea(&dialog);
@@ -3227,8 +3293,7 @@ struct MixerWidget::Impl {
         auto *import=button("Import layouts","setupImport",templates,&dialog);
         auto *about=note(box,{});
         auto *picture=note(box,{});
-        auto *warnings=note(box,{});
-        warnings->setStyleSheet("color:#edc378");
+        auto *warnings=new WarningList(box);
         auto *audio=new QHBoxLayout; box->addLayout(audio);
         auto *meter=new QProgressBar(&dialog);meter->setRange(0,100);meter->setTextVisible(false);
         meter->setAccessibleName(studioText("Program audio level"));meter->setMaximumHeight(14);audio->addWidget(meter,1);
@@ -3344,9 +3409,7 @@ struct MixerWidget::Impl {
             }
             QStringList lines;
             lines<<studioText("Program · ")+program.name+QString("    %1 × %2 at %3 fps").arg(Width).arg(Height).arg(canvasFps);
-            const auto issues=preflight()["issues"].toArray();
-            warnings->setText(checkLines(issues));
-            warnings->setVisible(!issues.isEmpty());
+            warnings->setIssues(preflight()["issues"].toArray());
             if(!privateBreak && studioMode && preview().id!=program.id)
                 lines<<studioText("Preview is different. Take it first if you want to record it.");
             picture->setText(lines.join("\n"));
@@ -3377,6 +3440,7 @@ struct MixerWidget::Impl {
         QObject::connect(&timer,&QTimer::timeout,&dialog,update);timer.start(200);update();
         dialog.resize(660,540);
         if (snapshot) {
+            if (expandWarnings) warnings->expand();
             // Render a fresh read-only view. Never enter a modal event loop
             // or activate a native window while the operator is elsewhere.
             dialog.grab(QRect(0,0,1,1));
@@ -4432,7 +4496,7 @@ int MixerWidget::canvasFrameRate() const { return impl_->canvasFps; }
 QString MixerWidget::chooseEncoder(int bitrate, QString &recording) {
     return impl_->encoderCheck.dialog(window(),canvasSize(),canvasFrameRate(),bitrate,recording);
 }
-QImage MixerWidget::captureCanvas(const QString &target) {
+QImage MixerWidget::captureCanvas(const QString &target, bool expandWarnings) {
     auto &i = *impl_;
     if (target == "encoders") {
         QString recording;
@@ -4447,12 +4511,12 @@ QImage MixerWidget::captureCanvas(const QString &target) {
     }
     if (target == "health") {
         QImage image;
-        i.showHealth(&image);
+        i.showHealth(&image,expandWarnings);
         return image;
     }
     if (target == "setup") {
         QImage image;
-        i.showSetup(&image);
+        i.showSetup(&image,expandWarnings);
         return image;
     }
     if (target == "preview") return i.compose(i.preview(), 0);
@@ -4486,67 +4550,82 @@ void MixerWidget::setWorkspaceLayout(const QString &layout) {
 }
 static const QStringList voiceRoles{"auto", "voice", "background"};
 
-QJsonObject MixerWidget::controlState() const {
-    auto &i = *impl_; QJsonArray scenes, sources;
-    auto layers = [](const Scene &scene) {
-        QJsonArray result;
-        for (const auto &l : scene.layers) result.append(QJsonObject{{"source", l.source},
-            {"x", l.rect.x()}, {"y", l.rect.y()}, {"w", l.rect.width()}, {"h", l.rect.height()},
-            {"visible", l.visible}, {"opacity", l.opacity}, {"locked", l.locked}, {"fit", l.fit},
-            {"cropX", l.crop.x()}, {"cropY", l.crop.y()}, {"cropW", l.crop.width()}, {"cropH", l.crop.height()}});
-        return result;
-    };
-    for (const auto &s : i.scenes) scenes.append(QJsonObject{{"id", s.id}, {"name", s.name},
-        {"background", s.background.name(QColor::HexArgb)}, {"layers", layers(s)}});
-    for (const auto &s : i.sources) {
-        // Static images don't increment the capture counter. Media can also
-        // have decoded frames queued before its first picture is presented.
-        bool hasFrame;
-        { std::lock_guard lock(s->imageMutex); hasFrame = !s->image.isNull(); }
-        sources.append(QJsonObject{{"id", s->id}, {"name", s->name}, {"kind", s->kind},
-        {"has_frame", hasFrame},
-        {"has_audio", s->hasAudio()}, {"gain", s->gain.load()}, {"muted", s->muted.load()},
-        {"voiceRole", voiceRoles.at(s->voiceRole.load())},
-        {"followsScene", s->followsScene.load()}, {"monitored", s->monitored.load()},
-        {"programAudio", s->programAudio.load()}, {"channelMode", s->channelMode.load()},
-        {"inputChannels", s->inputChannels.load()}, {"receivedChannels", s->receivedChannels.load()}, {"inputStatus",s->inputStatus()},
-        {"browserWidth", s->browserWidth}, {"browserHeight", s->browserHeight},
-        {"noiseSuppression", s->noiseSuppression.load()}, {"noiseGate", s->noiseGate.load()}, {"compression", s->compression.load()},
-        {"audioDelayMs", s->audioDelayMs.load()}, {"peak", s->peak.load()}, {"on_program", s->onProgram.load()},
-        {"frames", int(s->frames.load())}, {"starting", s->starting},
-        {"error", s->media && !s->media->error().isEmpty() ? s->media->error() : s->error},
-        {"ended", s->media && s->media->ended()},
-        {"transparent", s->transparent}, {"preserveColorMetadata", s->preserveColorMetadata},
-        {"returnMode", s->returnMode}, {"admitted", s->admitted.load()},
-        {"paused", s->mediaPaused}, {"loop", s->mediaLoop}, {"restartOnTake",s->mediaRestartOnTake},
-        {"positionMs",s->media ? qint64(s->media->positionMs()) : 0}, {"durationMs",s->media ? qint64(s->media->durationMs()) : 0}});
+QJsonObject MixerWidget::controlState(const QString &resource) const {
+    // A resource poll must not serialize unrelated scenes, take every source
+    // lock or enumerate recovery files. Full status uses the same fields.
+    auto &i = *impl_;
+    QJsonObject state;
+    const bool full = resource.isEmpty();
+    if (full || resource == "encoders")
+        state["encoders"] = i.encoderCheck.state(canvasSize(),canvasFrameRate(),i.streamBitrate());
+    if (full || resource == "rundown") state["rundown"] = i.rundownState();
+    if (full || resource == "preflight") state["preflight"] = i.preflight();
+    if (full || resource == "health") state["health"] = i.streamHealth();
+    if (full || resource == "chat") state["chat"] = i.chatPanel->state();
+    if (full || resource == "scenes") {
+        QJsonArray scenes;
+        auto layers = [](const Scene &scene) {
+            QJsonArray result;
+            for (const auto &l : scene.layers) result.append(QJsonObject{{"source", l.source},
+                {"x", l.rect.x()}, {"y", l.rect.y()}, {"w", l.rect.width()}, {"h", l.rect.height()},
+                {"visible", l.visible}, {"opacity", l.opacity}, {"locked", l.locked}, {"fit", l.fit},
+                {"cropX", l.crop.x()}, {"cropY", l.crop.y()}, {"cropW", l.crop.width()}, {"cropH", l.crop.height()}});
+            return result;
+        };
+        for (const auto &s : i.scenes) scenes.append(QJsonObject{{"id", s.id}, {"name", s.name},
+            {"background", s.background.name(QColor::HexArgb)}, {"layers", layers(s)}});
+        state["scenes"] = scenes;
+        state["preview"] = i.preview().id;
+        state["program"] = i.program.id;
+        state["program_name"] = i.program.name;
+        state["program_background"] = i.program.background.name(QColor::HexArgb);
+        state["program_layers"] = layers(i.program);
+        state["transitioning"] = i.fading;
     }
-    QJsonArray monitorDevices;
-    const bool programIdle = !i.recorder.busy();
-    const auto programStatus = i.recorder.status();
-    QJsonArray isoRecordings;
-    QJsonArray audioChoices;
-    for (const auto &s:i.sources) if (s->hasAudio()) {
-        audioChoices.append(QJsonObject{{"id",s->id},{"name",s->name},{"source",s->id},{"input",0}});
-        if (s->inputChannels==6) for (int n=0;n<6;++n) audioChoices.append(QJsonObject{{"id",s->channelKey(n)},{"name",s->name+QString(" - Input %1").arg(n+1)},{"source",s->id},{"input",n+1}});
+    if (full || resource == "sources") {
+        QJsonArray sources;
+        for (const auto &s : i.sources) {
+            // Static images don't increment the capture counter. Media can also
+            // have decoded frames queued before its first picture is presented.
+            bool hasFrame;
+            { std::lock_guard lock(s->imageMutex); hasFrame = !s->image.isNull(); }
+            sources.append(QJsonObject{{"id", s->id}, {"name", s->name}, {"kind", s->kind},
+            {"has_frame", hasFrame},
+            {"has_audio", s->hasAudio()}, {"gain", s->gain.load()}, {"muted", s->muted.load()},
+            {"voiceRole", voiceRoles.at(s->voiceRole.load())},
+            {"followsScene", s->followsScene.load()}, {"monitored", s->monitored.load()},
+            {"programAudio", s->programAudio.load()}, {"channelMode", s->channelMode.load()},
+            {"inputChannels", s->inputChannels.load()}, {"receivedChannels", s->receivedChannels.load()}, {"inputStatus",s->inputStatus()},
+            {"browserWidth", s->browserWidth}, {"browserHeight", s->browserHeight},
+            {"noiseSuppression", s->noiseSuppression.load()}, {"noiseGate", s->noiseGate.load()}, {"compression", s->compression.load()},
+            {"audioDelayMs", s->audioDelayMs.load()}, {"peak", s->peak.load()}, {"on_program", s->onProgram.load()},
+            {"frames", int(s->frames.load())}, {"starting", s->starting},
+            {"error", s->media && !s->media->error().isEmpty() ? s->media->error() : s->error},
+            {"ended", s->media && s->media->ended()},
+            {"transparent", s->transparent}, {"preserveColorMetadata", s->preserveColorMetadata},
+            {"returnMode", s->returnMode}, {"admitted", s->admitted.load()},
+            {"paused", s->mediaPaused}, {"loop", s->mediaLoop}, {"restartOnTake",s->mediaRestartOnTake},
+            {"positionMs",s->media ? qint64(s->media->positionMs()) : 0}, {"durationMs",s->media ? qint64(s->media->durationMs()) : 0}});
+        }
+        state["sources"] = sources;
+        state["selected_source"] = i.selectedSource;
     }
-    for (const auto &iso : i.recordingPlan.load()->isos) isoRecordings.append(QJsonObject{{"source",iso.id},{"saved",iso.recorder->saved()},{"active",iso.recorder->active()},{"busy",iso.recorder->busy()},{"status",iso.recorder->status()},{"path",iso.recorder->path()}});
-    for (int n = 0; n < i.monitorDevice->count(); ++n) monitorDevices.append(QJsonObject{
-        {"id", i.monitorDevice->itemData(n, Qt::UserRole+1).toString()}, {"name", i.monitorDevice->itemText(n)}, {"available", i.monitorDevice->itemData(n).toInt() >= -1}});
-    return {{"encoders",i.encoderCheck.state(canvasSize(),canvasFrameRate(),i.streamBitrate())},
-            {"rundown",i.rundownState()},{"preflight",i.preflight()},{"health",i.streamHealth()},
-            {"scenes", scenes}, {"sources", sources}, {"preview", i.preview().id}, {"program", i.program.id}, {"chat",i.chatPanel->state()},
-        {"program_name", i.program.name}, {"program_background", i.program.background.name(QColor::HexArgb)},
-        {"program_layers", layers(i.program)}, {"transitioning", i.fading},
-        {"selected_source", i.selectedSource}, {"guest_returns", i.guestReturnEnabled->isChecked()},
-        {"mode", i.studioMode ? "studio" : "single"}, {"layout", property("workspaceLayout").toString()},
-        {"canvas", QJsonObject{{"width", i.Width}, {"height", i.Height}, {"fps", i.canvasFps},
-            {"format", i.canvasFormat->currentIndex()}, {"renderer", i.renderer->currentIndex() == 0 ? "gpu" : "cpu"},
-            {"active_renderer", i.compositions[1].renderer}, {"renderer_error", i.compositions[1].error}}},
-        {"replay",QJsonObject{{"enabled",i.replayArmed},{"seconds",i.replay ? i.replay->seconds():0},{"length",i.replayLength},
+    if (full || resource == "replay") {
+        state["replay"] = QJsonObject{{"enabled",i.replayArmed},{"seconds",i.replay ? i.replay->seconds():0},{"length",i.replayLength},
             {"shared",bool(i.replay && i.replayShared)},{"saving",i.clipPending},{"status",i.clipStatus},
-            {"encoder",i.replayArmed?(i.replayShared?i.recorder.encoder():i.memoryRecorder.encoder()):QString()}}},
-        {"recording", QJsonObject{{"active", i.recordingActive()}, {"busy", i.recordingBusy()}, {"program_active",i.recorder.active()},
+            {"encoder",i.replayArmed?(i.replayShared?i.recorder.encoder():i.memoryRecorder.encoder()):QString()}};
+    }
+    if (full || resource == "recording") {
+        const bool programIdle = !i.recorder.busy();
+        const auto programStatus = i.recorder.status();
+        QJsonArray isoRecordings;
+        QJsonArray audioChoices;
+        for (const auto &s:i.sources) if (s->hasAudio()) {
+            audioChoices.append(QJsonObject{{"id",s->id},{"name",s->name},{"source",s->id},{"input",0}});
+            if (s->inputChannels==6) for (int n=0;n<6;++n) audioChoices.append(QJsonObject{{"id",s->channelKey(n)},{"name",s->name+QString(" - Input %1").arg(n+1)},{"source",s->id},{"input",n+1}});
+        }
+        for (const auto &iso : i.recordingPlan.load()->isos) isoRecordings.append(QJsonObject{{"source",iso.id},{"saved",iso.recorder->saved()},{"active",iso.recorder->active()},{"busy",iso.recorder->busy()},{"status",iso.recorder->status()},{"path",iso.recorder->path()}});
+        state["recording"] = QJsonObject{{"active", i.recordingActive()}, {"busy", i.recordingBusy()}, {"program_active",i.recorder.active()},
             {"mode",i.recordMode},{"encoder",i.recorder.encoder()},
             {"program_failed",programIdle && !i.recorder.saved() && !programStatus.isEmpty()},
             {"last_path",i.recordingRecovery.lastPath()}, {"recovery_pending",QJsonArray::fromStringList(i.pendingRecovery())},
@@ -4555,7 +4634,17 @@ QJsonObject MixerWidget::controlState() const {
             {"rehearsal",i.rehearsalTake}, {"configured_audio_sources",QJsonArray::fromStringList(i.recordAudioSources)},
             {"configured_iso_sources",QJsonArray::fromStringList(i.recordIsoSources)},
             {"audio_sources",QJsonArray::fromStringList(i.recordingPlan.load()->audioIds)}, {"audio_choices",audioChoices}, {"separate_videos",isoRecordings},
-            {"status", programStatus}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}}},
+            {"status", programStatus}, {"dropped_frames", qint64(i.recorder.dropped())}, {"repeated_frames", qint64(i.recorder.repeated())}, {"remaining_seconds_estimate",qint64(i.recorder.remainingSeconds())}, {"exporting",bool(i.exportProcess)}, {"export_status",i.exportStatus}};
+    }
+    if (!full) return state;
+    QJsonArray monitorDevices;
+    for (int n = 0; n < i.monitorDevice->count(); ++n) monitorDevices.append(QJsonObject{
+        {"id", i.monitorDevice->itemData(n, Qt::UserRole+1).toString()}, {"name", i.monitorDevice->itemText(n)}, {"available", i.monitorDevice->itemData(n).toInt() >= -1}});
+    const QJsonObject other{{"guest_returns", i.guestReturnEnabled->isChecked()},
+        {"mode", i.studioMode ? "studio" : "single"}, {"layout", property("workspaceLayout").toString()},
+        {"canvas", QJsonObject{{"width", i.Width}, {"height", i.Height}, {"fps", i.canvasFps},
+            {"format", i.canvasFormat->currentIndex()}, {"renderer", i.renderer->currentIndex() == 0 ? "gpu" : "cpu"},
+            {"active_renderer", i.compositions[1].renderer}, {"renderer_error", i.compositions[1].error}}},
         {"monitor", QJsonObject{{"enabled", i.monitorEnable->isChecked()}, {"device", i.monitorDevice->currentData(Qt::UserRole+1).toString()}, {"gain", i.monitorGain.load()}, {"refreshing", i.monitorDevicesRefreshing}, {"devices", monitorDevices}}},
         {"private_break", i.privateBreak.load()}, {"microphones_muted", i.microphonesMuted.load()}, {"private_talkback", bool(i.privateTalkback || i.heldTalkback)},
         {"project_path", i.projectPath}, {"show_collection",QJsonObject{{"busy",i.collectionBusy},{"status",i.collectionStatus}}},
@@ -4564,6 +4653,8 @@ QJsonObject MixerWidget::controlState() const {
             {"configuring",!i.virtualCamera->isEnabled()},{"status",i.localOutputs.status()}}},
         {"voice",QJsonObject{{"level",i.levelVoices.load()},{"duck",i.duckBed.load()},{"bed_gain",i.bedGain.load()}}},
         {"master_gain", i.masterGain.load()}, {"master_peak", i.masterPeak.load()}};
+    for (auto it = other.begin(); it != other.end(); ++it) state.insert(it.key(),it.value());
+    return state;
 }
 QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
     auto &i = *impl_;
