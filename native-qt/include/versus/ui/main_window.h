@@ -56,6 +56,9 @@ class MainWindow : public QMainWindow {
     static versus::webrtc::IceMode iceModeFromUiValue(const QString &value);
     QJsonObject studioControl(const QString &operation, const QJsonObject &request);
 
+  signals:
+    void automationRequested();
+
   public slots:
     void updateStats(const StreamStats &stats);
     void requestStop();

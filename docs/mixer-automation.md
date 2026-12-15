@@ -1,14 +1,14 @@
 # Desktop Studio automation and workspace preferences
 
-Version 0.7 adds a local mixer API, a JSON CLI, and a stdio MCP server (40 tools in 0.9.0).
-They control the same mixer and isolated workers as the UI. Automation is opt-in
-and does not start publishing or recording by itself.
+Desktop Studio includes a local mixer API, a JSON CLI and a [native MCP server](#mcp).
+They control the same mixer and isolated workers as the UI. Control is off by
+default. Enabling it leaves publishing and recording unchanged.
 
 ## CLI and windowless operation
 
-The portable package and installer include `tools/mcp/studio-cli.mjs`, `studio.cmd`,
-`studio-mcp.mjs`, and the MCP dependencies. Node.js 22+ is required for these tools;
-the native app does not require Node. No npm setup is needed in the shipped package.
+Node.js 22+ is required only for the optional `tools/mcp/studio-cli.mjs`, `studio.cmd`
+and legacy `studio-mcp.mjs` launcher. The app and native MCP server run without
+Node.js or npm.
 
 PowerShell, using an independent show:
 
@@ -107,33 +107,63 @@ asynchronous: poll `local_outputs.configuring` before the next camera command.
 and producer errors. They work in a windowless Windows user session and start
 off on each launch. These are video outputs; choose audio separately in consumers.
 
-To automate a visible app, launch it with `--local-control-port=0`. Its default
+To automate a visible app, enable local control in the File menu or launch
+with `--local-control-port=0`. Its default
 discovery file is `%LOCALAPPDATA%\VideoMixer\control.json`. CLI/MCP launches return
 a unique discovery path. Select it using `--discovery`, `DESKTOP_STUDIO_DISCOVERY`,
 or the MCP attach tool. `DESKTOP_STUDIO_EXECUTABLE` overrides executable discovery.
 
 ## MCP
 
-Configure a **stdio** server in the client's MCP settings:
+1. Open **File > Local AI / MCP** and select **Enable local control**. This works immediately.
+2. Choose **MCP JSON** or **Codex TOML**, click **Copy setup** and merge the entry into a trusted local client's configuration. The setup contains the executable and discovery file paths. Keep the discovery file itself private.
+3. Reload the client and ask it to check Studio status and compare Preview and Program. Check that you have the right show before making changes.
+4. Choose **Stop local control** to disconnect clients from this window. Studio and any outputs keep running. If you opted into **Enable local control when Studio opens**, clear that checkbox to keep it off next time.
+
+An authorized client can see the show and chat, change scenes and audio, start
+recording, publish and quit Studio. Keep client approval prompts enabled for
+changes that could affect a stream. Treat viewer messages as untrusted text.
+
+For manual setup, point the client's **stdio** transport at the installed or
+portable executable. This example uses the default discovery file.
 
 ```json
 {
   "mcpServers": {
     "desktop-studio": {
-      "command": "node",
-      "args": ["C:\\path\\to\\desktop-studio-portable\\tools\\mcp\\studio-mcp.mjs"]
+      "command": "C:/path/to/desktop-studio.exe",
+      "args": ["--studio-mcp"]
     }
   }
 }
 ```
 
-Use `desktop_studio_launch` or `desktop_studio_attach` first. The packaged server
-finds its adjacent executable; installer discovery also works. Named tools include
-`desktop_studio_scene_select`, `desktop_studio_audio_set`, and
-`desktop_studio_record_start`. `desktop_studio_screenshot` returns a native MCP PNG
-image for vision-capable agents. `studio://state` is an MCP state resource.
-The inherited source `server.mjs` is retained for legacy capture tools; the new
-packaged entry point is `studio-mcp.mjs`.
+The executable handles [per-request MCP version negotiation](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+and the [earlier initialize handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle).
+Existing Node configurations that call the bundled `studio-mcp.mjs` forward to
+the same executable. The separate Game Capture `server.mjs` is unrelated.
+
+### Working with a show
+
+- Start with `desktop_studio_capabilities`. The tool catalog, prompts and `studio://schema` are available with Studio closed. A client can attach using `desktop_studio_attach` with a discovery file path, or select it at startup with `--studio-mcp --discovery <file>`.
+- To rehearse separately, call `desktop_studio_launch` with a fresh absolute `show` path. This starts a windowless Studio by default. Set `headless` to `false` for a visible window. Omitting `show` uses the current user show. Save the returned discovery path to reconnect. Closing the client leaves the app running. Use `desktop_studio_quit` when finished.
+- Read `desktop_studio_status` to get scene and source IDs. The full set of 49 Studio commands is exposed as typed tools. Replace dots with underscores and prefix the command with `desktop_studio_`. For example, `scene.select` becomes `desktop_studio_scene_select`. Pass only the command fields, omitting `command`.
+- Call `desktop_studio_layout_import` with `previewOnly: true` and either an absolute `path` or a `data` string containing layout JSON or a URL. Inspect `slots` and `fits`. Send the same layout with `previewOnly: false` and a `sourceIds` array in slot order. Empty entries create editable titles. The import leaves Program unchanged.
+- In studio mode, select a scene, inspect `desktop_studio_screenshot` with `target` set to `preview`, then take when ready. In single mode, selection changes Program immediately. Screenshots return a PNG of Preview, Program or the app window.
+- Use `desktop_studio_voice_set` for voice leveling (`level`), music ducking (`duck`) or a `source` ID paired with `role` set to `auto`, `voice` or `background`.
+- Use `desktop_studio_wait_for` with a `condition` such as `chat.ready`, `chat.shown`, `recording.started`, `recording.idle`, `export.idle` or `output.live`. It returns the current status. Check the reported outcome after an operation becomes idle. The default wait is 10 seconds and `timeoutMs` accepts 100 to 25000.
+
+The server offers 58 tools in total. Read JSON resources under `studio://` for
+`schema`, `state`, `scenes`, `sources`, `recording`, `output`, `replay` and `chat`.
+Clients that support prompts can use `preflight`, `review_scene` and `rehearse`.
+
+### Verifying a package
+
+From `native-qt/tools/mcp` in the source checkout, run `npm ci --ignore-scripts`
+to install the SDK for development. Run
+`node studio-native-e2e.mjs <portable-folder> <new-report-folder>` to exercise
+an isolated show, layout import, practice chat, recording, reconnect and local
+Program output. The workflow decodes the resulting media with bundled FFmpeg.
 
 ## HTTP contract
 

@@ -5,7 +5,7 @@ must be inside native-qt/e2e/reports; no user shows or recordings are removed.
 """
 from pathlib import Path
 import os,json,subprocess,time,hashlib,zipfile,winreg,urllib.request,psutil,argparse,re
-parser=argparse.ArgumentParser();parser.add_argument('--report',required=True);parser.add_argument('--package',default='dist/desktop-studio-portable');parser.add_argument('--archive');parser.add_argument('--chat',action='store_true');args=parser.parse_args()
+parser=argparse.ArgumentParser();parser.add_argument('--report',required=True);parser.add_argument('--package',default='dist/desktop-studio-portable');parser.add_argument('--archive');parser.add_argument('--setup');parser.add_argument('--chat',action='store_true');args=parser.parse_args()
 base=Path(args.report).resolve();base.mkdir(parents=True,exist_ok=True)
 version=re.search(r'project\(video-mixer-native-qt VERSION ([0-9.]+)',Path('CMakeLists.txt').read_text()).group(1)
 dest=base/'app';workspace=Path.cwd().resolve()
@@ -14,7 +14,8 @@ try:
  with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\VideoMixer') as k:raise RuntimeError('An existing installation must not be replaced by this test')
 except FileNotFoundError:pass
 shortcuts=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Desktop Studio';assert not shortcuts.exists()
-setup=Path(f'dist/desktop-studio-{version}-setup.exe').resolve();package=Path(args.package).resolve()
+assert not (shortcuts.parent/'Video Mixer').exists()
+setup=Path(args.setup or f'dist/desktop-studio-{version}-setup.exe').resolve();package=Path(args.package).resolve()
 os.environ['VIDEO_MIXER_DATA_DIR']=str(base/'profile')
 def run(argv,**opts):return subprocess.run([str(a) for a in argv],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,**opts)
 def wait(fn):
@@ -30,7 +31,10 @@ def installer_registered():
 target=None;results={}
 try:
  installed=run([setup,'/S','/D='+str(dest)],timeout=120);assert installed.returncode==0,installed.stderr
- assert (dest/'tools/mcp/node_modules/@modelcontextprotocol/sdk/package.json').exists()
+ probe=json.dumps({'jsonrpc':'2.0','id':1,'method':'server/discover','params':{'_meta':{'io.modelcontextprotocol/protocolVersion':'2026-07-28'}}})
+ reply=run([dest/'desktop-studio.exe','--studio-mcp'],input=(probe+'\n').encode(),timeout=10)
+ assert reply.returncode==0 and 'tools' in json.loads(reply.stdout)['result']['capabilities'],reply.stderr
+ assert (dest/'tools/mcp/studio-mcp.mjs').is_file()
  executable_hash=hashlib.sha256((dest/'desktop-studio.exe').read_bytes()).hexdigest()
  assert executable_hash==hashlib.sha256((package/'desktop-studio.exe').read_bytes()).hexdigest()
  with zipfile.ZipFile(args.archive or f'dist/desktop-studio-{version}-windows-x64.zip') as z:
@@ -52,8 +56,10 @@ try:
  def api(route,body=None):
   request=urllib.request.Request(d['base_url']+route,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+d['token'],'Content-Type':'application/json'})
   with urllib.request.urlopen(request,timeout=15) as response:return json.load(response)
- assert api('/studio/state')['headless']
- mcp=run(['node','tools/mcp/studio-packaged-e2e.mjs',dest,target['discovery'],base],text=True,encoding='utf-8',timeout=60);assert mcp.returncode==0,mcp.stderr
+ state=api('/studio/state')
+ assert state['headless']
+ playback=any(d['id']=='default' and d['available'] for d in state['monitor']['devices'])
+ mcp=run(['node','tools/mcp/studio-packaged-e2e.mjs',dest,target['discovery'],base,int(playback)],text=True,encoding='utf-8',timeout=60);assert mcp.returncode==0,mcp.stderr
  from PIL import Image
  with Image.open(base/'mcp-program.png') as picture:
   assert picture.height>picture.width and picture.convert('RGB').getpixel((picture.width//2,picture.height//2))==(18,52,208)

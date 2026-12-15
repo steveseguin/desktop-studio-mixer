@@ -182,6 +182,8 @@ set(VERSUS_SOURCES
     src/app/versus_app.cpp
     src/app/dual_stream_policy.cpp
     src/control/local_control_server.cpp
+    src/control/studio_mcp.cpp
+    src/ui/automation_dialog.cpp
     src/diagnostics/crash_reporter.cpp
     src/ui/main_window.cpp
     src/ui/update_checker.cpp

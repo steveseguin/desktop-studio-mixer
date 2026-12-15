@@ -41,6 +41,7 @@ class LocalControlServer : public QObject {
     void stop();
 
     bool isRunning() const;
+    bool hasDiscoveryFile() const { return discoveryFileWritten_; }
     quint16 port() const;
     QString token() const;
     QString discoveryPath() const;

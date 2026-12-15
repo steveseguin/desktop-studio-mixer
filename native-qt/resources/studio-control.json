@@ -2,6 +2,32 @@
   "version": 1,
   "description": "Desktop Studio local automation. Stable IDs; explicit set commands, no toggles. Network/browser/media/device work runs in isolated workers. Publishing and recording are asynchronous; poll state. Credentials omitted from state. Screenshot captures only app-rendered pixels.",
   "commands": {
+    "layout.import": {
+      "description": "Preview or append VDO.Ninja Mixer layouts and Live Studio templates without switching Program. Supply data or an absolute file path. Run previewOnly first for the ordered slot numbers. Map sourceIds in that order, leaving blanks for editable placeholders.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "layout.import" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 524288, "description": "Layout URL or JSON text." },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sourceIds": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 256 },
+        "previewOnly": { "type": "boolean" }
+      },
+      "required": ["command"]
+    },
+    "voice.set": {
+      "description": "Set Program voice leveling and music ducking, or assign an audio source role. Pass source and role together.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "voice.set" },
+        "level": { "type": "boolean" },
+        "duck": { "type": "boolean" },
+        "source": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "role": { "type": "string", "enum": ["auto", "voice", "background"] }
+      },
+      "required": ["command"]
+    },
     "scene.add": {
       "description": "Create and select a scene. Single canvas mode takes it live.",
       "type": "object",
@@ -1151,6 +1177,7 @@
           "maxLength": 64
         },
         "style": {
+          "type": "string",
           "enum": [
             "bar",
             "bubble",

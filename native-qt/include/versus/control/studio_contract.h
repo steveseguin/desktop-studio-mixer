@@ -14,7 +14,8 @@ inline QJsonObject studioSchema() {
 }
 // A small, closed JSON-schema subset. Validate the complete request before any
 // side effects, including rejecting misspelled fields and wrong JSON types.
-inline QString validateStudioRequest(const QJsonObject &value, const QJsonObject &schema) {
+inline QString validateStudioRequest(const QJsonObject &value, const QJsonObject &schema,
+                                     bool strictObjects = false) {
     if (schema.isEmpty()) return "Unknown command";
     for (const auto required : schema["required"].toArray())
         if (!value.contains(required.toString())) return "Missing field: " + required.toString();
@@ -37,6 +38,13 @@ inline QString validateStudioRequest(const QJsonObject &value, const QJsonObject
             if (type == "integer") valid &= std::floor(n) == n;
             valid &= n >= rule["minimum"].toDouble() && n <= rule["maximum"].toDouble();
         }
+        // Existing HTTP practice-chat fixtures also carry platform-specific
+        // metadata. MCP advertises only the closed, typed message contract.
+        if (type == "object" && strictObjects) {
+            if (!v.isObject()) return "Invalid field: " + it.key();
+            const auto error = validateStudioRequest(v.toObject(), rule, true);
+            if (!error.isEmpty()) return it.key() + ": " + error;
+        }
         if (type == "array") {
             const auto array = v.toArray();
             if (!v.isArray() || array.size() > rule["maxItems"].toInt()) return "Invalid field: " + it.key();
@@ -44,7 +52,7 @@ inline QString validateStudioRequest(const QJsonObject &value, const QJsonObject
             for (const auto &entry : array) {
                 if (rule["uniqueItems"].toBool() && seen.contains(entry)) valid = false;
                 seen.append(entry);
-                valid &= validateStudioRequest(QJsonObject{{"item",entry}},QJsonObject{{"properties",QJsonObject{{"item",rule["items"]}}}}).isEmpty();
+                valid &= validateStudioRequest(QJsonObject{{"item",entry}},QJsonObject{{"properties",QJsonObject{{"item",rule["items"]}}}}, strictObjects).isEmpty();
             }
         }
         if (rule.contains("enum")) valid &= rule["enum"].toArray().contains(v);

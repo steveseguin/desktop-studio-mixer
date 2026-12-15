@@ -131,7 +131,9 @@ New browser sources default to opaque video at up to 30 fps. Enable **Transparen
 
 ## Automation and workspace preferences
 
-Use the bundled CLI or stdio MCP server to control scenes, sources, audio, recording and publishing, including windowless operation. Capture Program, Preview or the app window directly as PNG. See [automation setup and API reference](https://github.com/steveseguin/desktop-studio-mixer/blob/main/docs/mixer-automation.md).
+Open **File > Local AI / MCP**, choose **Enable local control**, then copy the **MCP JSON** or **Codex TOML** into a trusted assistant. Try asking it to compare Preview with Program before a take. A connected assistant can also edit your show, record, publish or quit. **Stop local control** disconnects clients and leaves your show running. Enabling control at startup is optional.
+
+Studio also supports CLI, HTTP and windowless operation. See [automation setup and API reference](mixer-automation.md).
 
 The **Language** menu adds English, Spanish and French core controls. **Appearance** offers five palettes and five workspace layouts. Accessibility features include descriptive labels, per-track names and keyboard access.
 

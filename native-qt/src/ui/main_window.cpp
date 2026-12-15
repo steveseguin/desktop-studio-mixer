@@ -1595,6 +1595,11 @@ void MainWindow::setupMenuBar() {
     });
 
     fileMenu->addSeparator();
+    if (runtimeOptions_.mixerEnabled) {
+        auto *automation = fileMenu->addAction(studioText("Local AI / MCP..."));
+        automation->setObjectName("studioAutomation");
+        connect(automation, &QAction::triggered, this, &MainWindow::automationRequested);
+    }
     resetDefaultsAction_ = fileMenu->addAction(studioText("&Reset to Defaults..."));
     resetDefaultsAction_->setObjectName("resetDefaultsAction");
     resetDefaultsAction_->setEnabled(runtimeOptions_.persistedSettingsEnabled);

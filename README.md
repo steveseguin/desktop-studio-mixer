@@ -14,7 +14,7 @@ A Windows studio for live streams, podcasts, interviews and recordings. Mix came
 - **Your workspace:** edit directly on one canvas, or stage scenes in Preview before taking them live. Landscape and portrait formats.
 - **Audio and guests:** track meters, mute/gain, headphone monitoring, VDO.Ninja guest invitations with mix-minus, wireless cameras and social chat overlays.
 - **Stream and record:** independent local recording alongside VDO.Ninja, RTMP/RTMPS, SRT or WHIP output. Advanced destinations include RTSP, UDP and RIST.
-- **Local control:** CLI, HTTP API and MCP, headless operation and built-in screenshots. Keyboard access, languages and themes.
+- **Local control** includes CLI, HTTP, headless operation and screenshots. Open **File > Local AI / MCP** to [connect an assistant](docs/mixer-automation.md#mcp) directly to Studio. No Node.js install is needed for MCP.
 
 ### New since 0.9.4
 

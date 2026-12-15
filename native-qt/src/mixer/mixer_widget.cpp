@@ -3097,6 +3097,62 @@ struct MixerWidget::Impl {
         auto plan = chooseLayouts(q,{Width,Height},choices,64-int(scenes.size()),32-int(sources.size()));
         appendLayouts(std::move(plan),path,{});
     }
+    QJsonObject importLayoutCommand(const QJsonObject &request) {
+        const auto fail = [](const QString &reason) { return QJsonObject{{"error", reason}}; };
+        if (request.contains("path") == request.contains("data"))
+            return fail("Supply either an absolute layout file path or layout data.");
+        QByteArray bytes = request["data"].toString().toUtf8();
+        if (request.contains("path")) {
+            QFile file(request["path"].toString());
+            const QFileInfo info(file);
+            if (!info.isAbsolute() || !info.isFile() || !file.open(QIODevice::ReadOnly))
+                return fail("Choose an existing layout file.");
+            bytes = file.read(2 * 1024 * 1024 + 1);
+        }
+        auto plan = parseLayouts(bytes, {Width, Height});
+        if (!plan.error.isEmpty()) return fail(plan.error);
+        QJsonArray names, slotNumbers;
+        for (const auto &layout : plan.scenes) {
+            names.append(layout.name);
+            for (const auto &box : layout.boxes) plan.sources.insert(box.slot, QString());
+        }
+        const auto mapping = request["sourceIds"].toArray();
+        if (mapping.size() > plan.sources.size()) return fail("Too many source IDs for this layout.");
+        int placeholders = 0;
+        for (auto it = plan.sources.begin(); it != plan.sources.end(); ++it) {
+            it.value() = mapping.at(slotNumbers.size()).toString();
+            slotNumbers.append(it.key() + 1);
+            if (it.value().isEmpty()) {
+                ++placeholders;
+            } else {
+                const auto item = source(it.value());
+                if (!item || !item->hasVideo()) return fail("Choose a video source for each assigned slot.");
+            }
+        }
+        for (const auto &layout : plan.scenes) {
+            QSet<QString> used;
+            for (const auto &box : layout.boxes) {
+                const auto id = plan.sources.value(box.slot);
+                if (!id.isEmpty() && used.contains(id)) return fail("A scene cannot use the same source twice.");
+                used.insert(id);
+            }
+        }
+        const bool fits = scenes.size() + plan.scenes.size() <= 64 && sources.size() + placeholders <= 32;
+        QJsonObject result{{"ok",true},{"names",names},{"slots",slotNumbers},{"placeholders",placeholders},
+                           {"skipped",plan.skippedEmpty},{"fits",fits},{"imported",false}};
+        if (request["previewOnly"].toBool()) return result;
+        if (!fits) return fail("Import exceeds 64 scenes or 32 sources. Assign existing sources or use fewer scenes.");
+        const auto first = scenes.size();
+        appendLayouts(std::move(plan), projectPath, {});
+        if (scenes.size() == first) return fail("Could not import the layouts.");
+        QJsonArray added;
+        for (auto index = first; index < scenes.size(); ++index)
+            added.append(QJsonObject{{"id",scenes[index].id},{"name",scenes[index].name}});
+        result["scenes"] = added;
+        result["imported"] = true;
+        return result;
+    }
+
     void appendLayouts(LayoutImport plan,const QString &path,const QStringList &labels) {
         if (plan.scenes.isEmpty()) return;
         // Local automation can still change the show while a dialog is open.
@@ -3930,6 +3986,8 @@ void MixerWidget::setWorkspaceLayout(const QString &layout) {
     if (qApp->property("studioShow").toString().isEmpty())
         QSettings(QSettings::defaultFormat(),QSettings::UserScope,"VDO.Ninja","Video Mixer").setValue("ui/workspaceLayout", layout);
 }
+static const QStringList voiceRoles{"auto", "voice", "background"};
+
 QJsonObject MixerWidget::controlState() const {
     auto &i = *impl_; QJsonArray scenes, sources;
     auto layers = [](const Scene &scene) {
@@ -3944,6 +4002,7 @@ QJsonObject MixerWidget::controlState() const {
         {"background", s.background.name(QColor::HexArgb)}, {"layers", layers(s)}});
     for (const auto &s : i.sources) sources.append(QJsonObject{{"id", s->id}, {"name", s->name}, {"kind", s->kind},
         {"has_audio", s->hasAudio()}, {"gain", s->gain.load()}, {"muted", s->muted.load()},
+        {"voiceRole", voiceRoles.at(s->voiceRole.load())},
         {"followsScene", s->followsScene.load()}, {"monitored", s->monitored.load()},
         {"programAudio", s->programAudio.load()}, {"channelMode", s->channelMode.load()},
         {"inputChannels", s->inputChannels.load()}, {"receivedChannels", s->receivedChannels.load()}, {"inputStatus",s->inputStatus()},
@@ -3995,6 +4054,7 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
     const auto command = c["command"].toString();
     const auto fail = [](const QString &why) { return QJsonObject{{"error", why}}; };
     if (!i.running) return fail("Mixer is shutting down");
+    if (command == "layout.import") return i.importLayoutCommand(c);
     if (command.startsWith("chat.")) return i.chatPanel->command(c);
     const auto sceneIndex = [&](const QString &id) {
         for (int n = 0; n < int(i.scenes.size()); ++n) if (i.scenes[n].id == id) return n;
@@ -4132,6 +4192,19 @@ QJsonObject MixerWidget::controlCommand(const QJsonObject &c) {
         if (c["enabled"].toBool() && !i.monitorEnable->isEnabled()) return fail("Monitoring output device is unavailable");
         if (c.contains("gain")) findChild<QSlider*>("monitorVolume")->setValue(qRound(c["gain"].toDouble()*100));
         if (c.contains("enabled")) i.monitorEnable->setChecked(c["enabled"].toBool());
+    } else if (command == "voice.set") {
+        if (c.contains("source") != c.contains("role")) return fail("Supply both source and role.");
+        if (!c.contains("source") && !c.contains("level") && !c.contains("duck")) return fail("Choose a voice setting.");
+        if (c.contains("source")) {
+            const auto item = i.source(c["source"].toString());
+            if (!item || !item->hasAudio()) return fail("Audio source not found");
+            const int role = voiceRoles.indexOf(c["role"].toString());
+            if (role < 0) return fail("Unknown voice role");
+            item->voiceRole = role;
+        }
+        if (c.contains("level")) i.levelVoices = c["level"].toBool();
+        if (c.contains("duck")) i.duckBed = c["duck"].toBool();
+        i.changed();
     } else if (command == "audio.set") {
         if (c["source"] == "master") {
             if (c.size() != 3 || !c.contains("gain") || c["gain"].toDouble() > 1.5) return fail("Master accepts only gain from 0 to 1.5");

@@ -41,6 +41,8 @@
 
 #include "versus/app/versus_app.h"
 #include "versus/control/local_control_server.h"
+#include "versus/control/studio_mcp.h"
+#include "versus/ui/automation_dialog.h"
 #include "versus/diagnostics/crash_reporter.h"
 #include "versus/ui/main_window.h"
 #include "versus/ui/studio_preferences.h"
@@ -227,6 +229,8 @@ QJsonArray audioInputListToJson(const std::vector<versus::audio::AudioDeviceInfo
 }  // namespace
 
 int main(int argc, char *argv[]) {
+    if (argc > 1 && std::string(argv[1]) == "--studio-mcp")
+        return versus::control::runStudioMcp(argc, argv);
     if (argc > 1 && std::string(argv[1]) == "--studio-worker")
         return versus::mixer::ProcessWorker::run(argc, argv);
     // Check for --headless mode
@@ -702,9 +706,9 @@ int main(int argc, char *argv[]) {
     });
 
     QPointer<versus::ui::MainWindow> guiWindow;
-    std::unique_ptr<versus::control::LocalControlServer> localControlServer;
-    if (localControlEnabled) {
-        localControlServer = std::make_unique<versus::control::LocalControlServer>();
+    auto localControlServer = std::make_unique<versus::control::LocalControlServer>();
+    versus::control::LocalControlServerConfig controlConfig;
+    {
         localControlServer->setDiagnosticsProvider([&core]() {
             return QByteArray::fromStdString(core.buildDiagnosticsJson());
         });
@@ -749,15 +753,12 @@ int main(int argc, char *argv[]) {
                 : QJsonObject{{"error", "Mixer workspace is not ready"}};
         });
 
-        versus::control::LocalControlServerConfig controlConfig;
         controlConfig.port = static_cast<quint16>(localControlPort);
         controlConfig.token = QString::fromStdString(localControlTokenArg);
         controlConfig.discoveryPath = QString::fromStdString(localControlDiscoveryArg);
         controlConfig.logPath = QString::fromStdString(logPath);
-        if (!localControlServer->start(controlConfig)) {
+        if (headless && localControlEnabled && !localControlServer->start(controlConfig)) {
             spdlog::warn("[Main] Local control server was requested but could not start");
-            localControlServer.reset();
-            if (studioHeadless) return 2;
         }
     }
 
@@ -1130,12 +1131,23 @@ int main(int argc, char *argv[]) {
         return 2;
     }
     versus::mixer::showFileAccess().activate(std::move(showLease));
+    // A duplicate launch must not replace the active show's discovery file
+    // before it finds out that the show is already open.
+    if (!studioHeadless && studioShow.isEmpty() && versus::ui::automationOnStartup())
+        localControlEnabled = true;
+    if (localControlEnabled && !localControlServer->start(controlConfig)) {
+        spdlog::warn("[Main] Local control server was requested but could not start");
+        if (studioHeadless) return 2;
+    }
     versus::ui::MainWindow::RuntimeOptions runtime;
     runtime.systemIntegrationsEnabled = !studioHeadless;
     runtime.mixerEnabled = true;
     runtime.persistedSettingsEnabled = studioShow.isEmpty();
     versus::ui::MainWindow window(&core, runtime);
     guiWindow = &window;
+    QObject::connect(&window, &versus::ui::MainWindow::automationRequested, &window, [&] {
+        versus::ui::showAutomationDialog(&window, *localControlServer, controlConfig, studioShow.isEmpty());
+    });
     if (!studioHeadless) {
         // Keep first launch usable on small screens and at high display scaling.
         // The content already scrolls; maximize rather than shrink its controls.
