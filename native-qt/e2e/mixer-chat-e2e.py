@@ -59,18 +59,34 @@ try:
         time.sleep(.5)
         assert before.tobytes()==control('programCanvas').capture_as_image().tobytes(), 'Checking Preview changed Program'
         press('takeScene'); time.sleep(2); after=control('programCanvas').capture_as_image()
-        from PIL import ImageChops
-        assert ImageChops.difference(before.convert('RGB'),after.convert('RGB')).getbbox(),'Overlay did not reach Program'
+        import numpy as np
+        baseline=np.asarray(before.convert('RGB'),dtype=np.int16)
+        featured=np.asarray(after.convert('RGB'),dtype=np.int16)
+        message_pixels=np.abs(featured-baseline).max(axis=2)>30
+        assert message_pixels.sum()>50,'Overlay did not reach Program'
         window.capture_as_image().save(str(report/'social-chat-studio.png'))
         results['social_stream_dock_to_program']='passed'
         dock.locator('#clear_overlay').click()
         # SSN retains the text and fades/translates its output container.
         overlay.wait_for_function("getComputedStyle(document.getElementById('output')).opacity === '0'",timeout=15000)
-        window.set_focus();time.sleep(2)
-        cleared=control('programCanvas').capture_as_image()
-        import numpy as np
-        difference=np.abs(np.asarray(before.convert('RGB')).astype(int)-np.asarray(cleared.convert('RGB')).astype(int))
-        assert float(difference.mean())<1, 'Cleared message remained in Program'
+        # The transparent WebView capture and native presentation run asynchronously.
+        # Require two clean samples, including the actual area occupied by the card.
+        window.set_focus()
+        canvas=control('programCanvas')
+        start=time.monotonic()
+        clean=0
+        while time.monotonic()-start<5:
+            cleared=canvas.capture_as_image()
+            difference=np.abs(np.asarray(cleared.convert('RGB'),dtype=np.int16)-baseline)
+            clean=clean+1 if difference.mean()<1 and difference[message_pixels].mean()<1 else 0
+            if clean==2:break
+            time.sleep(.15)
+        results['clear_observed_ms']=round((time.monotonic()-start)*1000)
+        if clean<2:
+            before.save(report/'program-before.png')
+            after.save(report/'program-featured.png')
+            cleared.save(report/'program-after-clear.png')
+            raise AssertionError('Cleared message remained in Program')
         window.capture_as_image().save(str(report/'social-chat-cleared.png'))
         results['clear_featured_message']='removed from actual Program canvas'
 finally:
