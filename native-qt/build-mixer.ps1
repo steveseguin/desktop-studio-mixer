@@ -54,7 +54,32 @@ if ($Package -or $Installer) {
     if (!$packageRoot.StartsWith(($distRoot + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The package directory must be inside native-qt/dist.'
     }
-    New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
+    # A named review is a snapshot. Never merge a previous build's files
+    # (for example, legacy MCP dependencies) into the new ZIP or installer.
+    # The default release directory keeps its documented stable path.
+    $requestedRoot = $packageRoot
+    $release = (Split-Path -Leaf $requestedRoot) -eq 'desktop-studio-portable'
+    $stageParent = $null
+    if (!$release) {
+        $number = 1
+        while ((Test-Path -LiteralPath $packageRoot) -or
+               (Test-Path -LiteralPath "$packageRoot-windows-x64.zip") -or
+               (Test-Path -LiteralPath "$packageRoot-setup.exe")) {
+            $number++
+            $packageRoot = "$requestedRoot-$number"
+        }
+        if ($number -gt 1) { Write-Output "Preserving existing review artifacts. Packaging in $packageRoot" }
+    } elseif (Test-Path -LiteralPath $requestedRoot) {
+        # Keep the ZIP's top-level folder name stable. Stage beside the old
+        # release so that signing or installer failures leave it runnable.
+        $current = Get-Item -LiteralPath $requestedRoot -Force
+        if (!$current.PSIsContainer -or ($current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Expected a regular package directory at $requestedRoot"
+        }
+        $stageParent = Join-Path $current.Parent.FullName ('.stage-' + [guid]::NewGuid().ToString('N'))
+        $packageRoot = Join-Path $stageParent $current.Name
+    }
+    New-Item -ItemType Directory -Path $packageRoot | Out-Null
     & (Join-Path $PSScriptRoot 'tools/sync-ssn-pack.ps1') -Destination (Join-Path $packageRoot 'ssn')
     # Developer builds may contain test executables and Qt6Test.dll.
     # Copy only application payloads into the user-facing package.
@@ -109,13 +134,12 @@ if ($Package -or $Installer) {
     & (Join-Path $PSScriptRoot 'qa/sign-artifacts.ps1') -FilePaths @("$packageRoot/desktop-studio.exe")
     if ($LASTEXITCODE -ne 0) { throw 'Application signing failed.' }
     Confirm-StudioArtifactTrust "$packageRoot/desktop-studio.exe"
-    Write-Output "Portable app: $packageRoot/desktop-studio.exe"
     $project = Get-Content (Join-Path $PSScriptRoot 'CMakeLists.txt') -Raw
     if ($project -notmatch 'project\(video-mixer-native-qt VERSION ([0-9.]+)') { throw 'Cannot read app version.' }
     $appVersion = $matches[1]
     # Named review packages must not overwrite a qualified release of the same version.
-    $artifactBase = if ((Split-Path -Leaf $packageRoot) -eq 'desktop-studio-portable') {
-        Join-Path $distRoot "desktop-studio-$appVersion"
+    $artifactBase = if ($release) {
+        Join-Path (Split-Path -Parent $requestedRoot) "desktop-studio-$appVersion"
     } else {
         $packageRoot
     }
@@ -133,4 +157,19 @@ if ($Package -or $Installer) {
         Confirm-StudioArtifactTrust $setupPath
         Write-Output "Installer: $setupPath"
     }
+    if ($stageParent) {
+        $previous = "$requestedRoot-previous-$(Get-Date -Format 'yyyyMMdd-HHmmssfff')"
+        # Directory.Move refuses to merge with another directory.
+        [IO.Directory]::Move($requestedRoot, $previous)
+        try {
+            [IO.Directory]::Move($packageRoot, $requestedRoot)
+        } catch {
+            [IO.Directory]::Move($previous, $requestedRoot)
+            throw
+        }
+        [IO.Directory]::Delete($stageParent, $false) # empty staging parent only
+        $packageRoot = $requestedRoot
+        Write-Output "Previous portable folder: $previous"
+    }
+    Write-Output "Portable app: $packageRoot/desktop-studio.exe"
 }

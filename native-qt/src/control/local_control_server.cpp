@@ -1,6 +1,8 @@
 #include "versus/control/local_control_server.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QImage>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -462,7 +464,15 @@ void LocalControlServer::routeRequest(QTcpSocket *socket, const HttpRequest &req
         if (!studioProvider_) { sendError(socket, 409, "Mixer workspace is not running"); return; }
         const auto doc = QJsonDocument::fromJson(request.body);
         if (!read && !doc.isObject()) { sendError(socket, 400, "Expected a JSON object"); return; }
-        const auto result = studioProvider_(operation, doc.object());
+        if (operation == "screenshot" && screenshotPending_) {
+            sendError(socket, 400, "Screenshot already in progress"); return;
+        }
+        QImage snapshot;
+        const auto result = studioProvider_(operation, doc.object(), snapshot);
+        if (!snapshot.isNull()) {
+            sendScreenshot(socket, std::move(snapshot), doc.object());
+            return;
+        }
         sendJson(socket, result.contains("error") ? 400 : 200, QJsonDocument(result).toJson(QJsonDocument::Compact));
         return;
     }
@@ -594,6 +604,41 @@ bool LocalControlServer::isAuthorized(const HttpRequest &request) const {
         return true;
     }
     return QString::fromUtf8(request.headers.value("x-video-mixer-token")) == config_.token;
+}
+
+void LocalControlServer::sendScreenshot(QTcpSocket *socket, QImage image, const QJsonObject &request) {
+    // Only the widget capture needs the GUI thread. Keep at most one snapshot
+    // in flight and let the recorder keep receiving frames during PNG encoding.
+    auto *watcher = new QFutureWatcher<QByteArray>(this);
+    screenshotPending_ = true;
+    connect(watcher, &QFutureWatcher<QByteArray>::finished, this,
+            [this, watcher, client = QPointer<QTcpSocket>(socket)] {
+        screenshotPending_ = false;
+        watcher->deleteLater();
+        if (!client || client->state() != QAbstractSocket::ConnectedState) return;
+        try {
+            const auto body = watcher->result();
+            if (!body.isEmpty()) {
+                sendJson(client, 200, body);
+                return;
+            }
+        } catch (...) {
+            // A failed worker must still complete the HTTP request.
+        }
+        sendError(client, 500, "Could not encode screenshot");
+    });
+
+    const int width = request["max_width"].toInt(1280);
+    const auto target = request["target"].toString();
+    watcher->setFuture(QtConcurrent::run([image = std::move(image), width, target]() mutable {
+        if (image.width() > width) image = image.scaledToWidth(width, Qt::SmoothTransformation);
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG", 30)) return QByteArray{};
+        const QJsonObject reply{{"mime_type", "image/png"}, {"width", image.width()}, {"height", image.height()},
+                                {"target", target}, {"data", QString::fromLatin1(bytes.toBase64())}};
+        return QJsonDocument(reply).toJson(QJsonDocument::Compact);
+    }));
 }
 
 void LocalControlServer::sendJson(QTcpSocket *socket, int status, const QByteArray &body) {

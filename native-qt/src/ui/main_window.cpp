@@ -5,7 +5,6 @@
 #include "versus/ui/studio_preferences.h"
 #include "versus/control/studio_contract.h"
 #include <QActionGroup>
-#include <QBuffer>
 #include <QScopedValueRollback>
 #include <QStatusBar>
 
@@ -1008,7 +1007,7 @@ void MainWindow::requestStop() {
     onGoLiveClicked();
 }
 
-QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObject &request) {
+QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObject &request, QImage &snapshot) {
     using namespace versus::control;
     const auto fail = [](const QString &why) { return QJsonObject{{"error", why}}; };
     auto *studio = findChild<versus::mixer::MixerWidget*>();
@@ -1052,15 +1051,10 @@ QJsonObject MainWindow::studioControl(const QString &operation, const QJsonObjec
         setProperty("lastControlScreenshot", now);
         const auto target = request["target"].toString();
         // Repaint only our widget tree; no desktop/screen/window capture APIs.
-        QImage image = studio->captureCanvas(target);
-        if (target == "window") image = grab().toImage();
-        if (image.isNull()) return fail("No rendered frame is available yet");
-        const int width = request.contains("max_width") ? request["max_width"].toInt() : 1280;
-        if (image.width() > width) image = image.scaledToWidth(width, Qt::SmoothTransformation);
-        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly);
-        if (!image.save(&buffer, "PNG", 30)) return fail("Could not encode screenshot");
-        return {{"mime_type", "image/png"}, {"width", image.width()}, {"height", image.height()},
-            {"target", target}, {"data", QString::fromLatin1(bytes.toBase64())}};
+        snapshot = studio->captureCanvas(target);
+        if (target == "window") snapshot = grab().toImage();
+        if (snapshot.isNull()) return fail("No rendered frame is available yet");
+        return {};
     }
     const auto command = request["command"].toString();
     const auto error = validateStudioRequest(request, studioSchema()["commands"].toObject()[command].toObject());

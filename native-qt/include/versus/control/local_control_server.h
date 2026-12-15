@@ -10,6 +10,7 @@
 
 #include <functional>
 
+class QImage;
 class QTcpServer;
 class QTcpSocket;
 
@@ -32,7 +33,8 @@ class LocalControlServer : public QObject {
     using StopCallback = std::function<void()>;
     using QuitCallback = std::function<void()>;
     using RefreshPeerTransportsCallback = std::function<int()>;
-    using StudioProvider = std::function<QJsonObject(const QString &, const QJsonObject &)>;
+    // The GUI may return a shared screenshot snapshot for asynchronous encoding.
+    using StudioProvider = std::function<QJsonObject(const QString &, const QJsonObject &, QImage &)>;
 
     explicit LocalControlServer(QObject *parent = nullptr);
     ~LocalControlServer() override;
@@ -79,6 +81,7 @@ class LocalControlServer : public QObject {
     QByteArray healthJson() const;
     QByteArray schemaJson() const;
     QByteArray sourcesJson(const SourcesProvider &provider) const;
+    void sendScreenshot(QTcpSocket *socket, QImage image, const QJsonObject &request);
     void sendDeviceSources(QTcpSocket *socket, const QString &kind, const SourcesProvider &provider);
     QByteArray recentLogJson(int maxLines) const;
     QByteArray issueReportJson(const QByteArray &requestBody);
@@ -96,6 +99,7 @@ class LocalControlServer : public QObject {
     QuitCallback quitCallback_;
     RefreshPeerTransportsCallback refreshPeerTransportsCallback_;
     StudioProvider studioProvider_;
+    bool screenshotPending_ = false;
     QHash<QTcpSocket*, QByteArray> buffers_;
     QHash<QString, QFutureWatcher<QJsonArray>*> deviceScans_;
     bool discoveryFileWritten_ = false;

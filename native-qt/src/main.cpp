@@ -748,8 +748,8 @@ int main(int argc, char *argv[]) {
         localControlServer->setRefreshPeerTransportsCallback([&core]() {
             return core.refreshPeerTransportsForLocalControl();
         });
-        localControlServer->setStudioProvider([&guiWindow](const QString &operation, const QJsonObject &request) {
-            return guiWindow ? guiWindow->studioControl(operation, request)
+        localControlServer->setStudioProvider([&guiWindow](const QString &operation, const QJsonObject &request, QImage &snapshot) {
+            return guiWindow ? guiWindow->studioControl(operation, request, snapshot)
                 : QJsonObject{{"error", "Mixer workspace is not ready"}};
         });
 

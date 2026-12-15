@@ -310,10 +310,32 @@ void buttonIcon(QAbstractButton *button, StudioIcon symbol, const char *color="#
     if(button->toolTip().isEmpty())button->setToolTip(button->text());
     if(iconOnly){if(button->accessibleName().isEmpty())button->setAccessibleName(button->text());button->setText({});button->setFixedWidth(34);}
 }
-void elidedCaption(QLabel *label, const QString &text) {
-    label->setToolTip(text);label->setAccessibleName(text);
-    label->setText(label->fontMetrics().elidedText(text,Qt::ElideRight,std::max(0,label->width())));
-}
+class MonitorCaption final : public QLabel {
+public:
+    using QLabel::QLabel;
+    void setCaption(const QString &text) {
+        if (caption_ == text) return;
+        caption_ = text;
+        setToolTip(text);
+        setAccessibleName(text);
+        fitCaption();
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QLabel::resizeEvent(event);
+        // A headless window can receive its first layout during grab().
+        fitCaption();
+    }
+    void changeEvent(QEvent *event) override {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange) fitCaption();
+    }
+private:
+    QString caption_;
+    void fitCaption() {
+        setText(fontMetrics().elidedText(caption_, Qt::ElideRight, contentsRect().width()));
+    }
+};
 void activeButton(QAbstractButton *button, bool active) {
     if(button->property("active").toBool()==active)return;
     button->setProperty("active",active);button->style()->unpolish(button);button->style()->polish(button);
@@ -444,7 +466,8 @@ struct MixerWidget::Impl {
     QElapsedTimer healthClock;
     unsigned lastFrameCount = 0;
     QString healthSource;
-    QLabel *status = nullptr, *previewTitle = nullptr, *programTitle = nullptr;
+    QLabel *status = nullptr;
+    MonitorCaption *previewTitle = nullptr, *programTitle = nullptr;
     QVBoxLayout *audioRows = nullptr;
     std::vector<std::pair<std::weak_ptr<Source>, AudioLevelMeter*>> meters;
     AudioLevelMeter *masterMeter = nullptr;
@@ -1324,10 +1347,10 @@ struct MixerWidget::Impl {
             changed();
         });
         monitors = new QHBoxLayout;
-        auto monitor = [&](const QString &name, Canvas *&view, QLabel *&title) {
+        auto monitor = [&](const QString &name, Canvas *&view, MonitorCaption *&title) {
             auto *panel = new QWidget(q);
             auto *box = new QVBoxLayout(panel); box->setContentsMargins(0, 0, 0, 0);
-            title = new QLabel(name, q);title->setTextFormat(Qt::PlainText);title->setMinimumWidth(0);title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            title = new MonitorCaption(name, q);title->setTextFormat(Qt::PlainText);title->setMinimumWidth(0);title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             title->setStyleSheet(name=="Preview"?"font-weight:700;color:#83dac7;":"font-weight:700;color:#96c6ff;");
             box->addWidget(title); view = new Canvas(q); view->setObjectName(name.toLower()+"Canvas");
             view->setAccessibleName(name+" canvas");
@@ -3521,9 +3544,11 @@ struct MixerWidget::Impl {
         localOutputs.submit(frame, tick);
         for (const auto &item : sources) if (item->returnMode == "video") if (auto output = item->guestReturn.load()) output->video(frame, tick);
         const bool publishingProgram = core->isLive() && core->getSourceHealth().mode == app::VideoSourceMode::Mixer;
-        elidedCaption(previewTitle,QString(studioMode ? "PREVIEW  /  " : publishingProgram ? "LIVE OUTPUT  /  " : "OUTPUT  /  ") + preview().name);
-        elidedCaption(programTitle,privateBreak ? "PRIVATE BREAK / Program silent" : QString(publishingProgram ? "LIVE OUTPUT  /  " : "PROGRAM  /  ") + program.name);
-        if (privateBreak && !studioMode) elidedCaption(previewTitle,"PRIVATE BREAK / Program silent");
+        const auto outputPrefix = publishingProgram ? "LIVE OUTPUT  /  " : "PROGRAM  /  ";
+        const auto outputCaption = privateBreak ? QStringLiteral("PRIVATE BREAK / Program silent")
+            : QString(!studioMode && !publishingProgram ? "OUTPUT  /  " : outputPrefix) + program.name;
+        previewTitle->setCaption(studioMode ? QStringLiteral("PREVIEW  /  ") + preview().name : outputCaption);
+        programTitle->setCaption(outputCaption);
         if (publishingProgram) {
             Profile::Scope profile(Profile::MixerSubmit);
             video::CapturedFrame captured;

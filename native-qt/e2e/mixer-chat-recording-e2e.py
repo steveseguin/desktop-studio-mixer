@@ -1,7 +1,30 @@
 """Record a moving private show with a featured practice comment at 1080p60."""
+import base64
+import io
 from pathlib import Path
 
 exec(Path(__file__).with_name('mixer-import-layouts-e2e.py').read_text(encoding='utf-8').split('\ntry:\n    start()')[0])
+
+
+def capture_during_recording():
+    # Exercise the same PNG endpoint used by the CLI and MCP. Program carries
+    # the pinned card while Preview still shows the underlying moving chart.
+    started = time.monotonic()
+    previous = None
+    for target, width in [('program', 1920), ('preview', 1280), ('program', 640)] * 4:
+        time.sleep(.24)
+        reply = api('/studio/screenshot', {'target': target, 'max_width': width})
+        assert reply['target'] == target and reply['mime_type'] == 'image/png'
+        with Image.open(io.BytesIO(base64.b64decode(reply['data']))) as picture:
+            assert picture.format == 'PNG'
+            assert picture.size == (reply['width'], reply['height']) == (width, width * 9 // 16)
+            sample = np.asarray(picture.convert('RGB').resize((320, 180)), dtype=np.int16)
+        band = sample[146:165, 182:282].mean()
+        assert (band < 55 if target == 'program' else band > 75), (target, width, band)
+        if previous is not None:
+            assert np.abs(sample[:130] - previous[:130]).mean() > .35, 'Stale screenshot'
+        previous = sample
+    time.sleep(max(0, 4 - (time.monotonic() - started)))
 
 
 def record_card(backend):
@@ -14,7 +37,7 @@ def record_card(backend):
     path = report / (backend + '.mkv')
     command('record.start', path=str(path), acknowledgePractice=True)
     until(lambda: state()['recording']['status'].startswith('Recording:'), 'Recording')
-    time.sleep(4)
+    capture_during_recording()
     command('chat.hide')
     time.sleep(1.2)
     command('record.stop')
@@ -60,7 +83,7 @@ try:
     command('scene.take')
     results = [record_card(renderer) for renderer in ('gpu', 'cpu')]
     (report / 'recordings.json').write_text(json.dumps(results, indent=2))
-    print('PASS featured comment, moving video, Hide and continuous audio')
+    print('PASS live screenshots, featured comment, moving video, Hide and continuous audio')
 
 finally:
     if target:stop()

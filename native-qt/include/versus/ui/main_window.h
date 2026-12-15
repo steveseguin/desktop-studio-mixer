@@ -54,7 +54,7 @@ class MainWindow : public QMainWindow {
     ~MainWindow() override;
     static ParsedStreamTarget parseStreamTargetInput(const QString &input);
     static versus::webrtc::IceMode iceModeFromUiValue(const QString &value);
-    QJsonObject studioControl(const QString &operation, const QJsonObject &request);
+    QJsonObject studioControl(const QString &operation, const QJsonObject &request, QImage &snapshot);
 
   signals:
     void automationRequested();

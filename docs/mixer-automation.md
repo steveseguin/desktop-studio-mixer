@@ -264,7 +264,10 @@ includes pictures replaced before the encoder took its first input. Subtract
 Screenshots capture Program, Preview, or the app's widget tree, without OS desktop
 capture. Program includes transitions without editing handles. Hidden canvases
 refresh on demand. Width is bounded to 160–3840 pixels (default 1280), with one
-request per 200 ms. Window screenshots may contain visible production information.
+request per 200 ms. Wait for the current screenshot response before requesting
+another. Studio captures the current picture on the UI thread, then resizes and
+encodes the PNG in the background. Window screenshots may contain visible
+production information.
 
 The server is loopback-only and token-protected, exposes no CORS opt-in, and rejects
 browser-originated requests even with a token. Browser sources have no automation
