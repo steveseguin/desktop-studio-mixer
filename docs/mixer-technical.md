@@ -127,6 +127,8 @@ Open the app's **Build and sign Windows** workflow and select **Run workflow**. 
 
 Wait for the **verify** job to pass before using **signed-windows**. GitHub retains the artifact for seven days. Each run creates a candidate only. It does not tag, upload release assets or replace existing release workflows.
 
+To recheck an Electron Capture download while the artifact is available, choose the same target and enter the original run's numeric ID in **verify_run**. This skips compilation and signing and checks the original downloads on a fresh runner. Leave that field empty to sign a new build.
+
 These workflows pin [the shared Windows signing action](../.github/actions/windows-signing/action.yml) to a specific Studio commit. When changing the client or profile, review and update that commit reference in each workflow. The action supplies `WINDOWS_SIGNER` for packagers that need to sign intermediate binaries. Only the protected job has permission to request an Azure identity.
 
 #### Adapting the workflow to another Windows app
