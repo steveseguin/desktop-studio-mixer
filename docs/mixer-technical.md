@@ -114,6 +114,21 @@ The [GitHub environment](https://github.com/steveseguin/desktop-studio-mixer/set
 
 Any workflow admitted to that environment can request the same identity. Review all workflow and packaging changes before approving. To revoke signing, remove the managed identity's role assignment on the profile and its federated credential. Removing the environment alone can remove its approval protections.
 
+#### Other Windows apps
+
+Open the app's **Build and sign Windows** workflow and select **Run workflow**. Review the commit and the SHA-256 of `input.zip` before approving **windows-signing**. The input expires after two days. If it expires, start a fresh build and review the new input.
+
+| App | Branch | Packaging and checks |
+| --- | --- | --- |
+| [Game Capture](https://github.com/steveseguin/game-capture/actions/workflows/windows-sign.yml) | `main` | Signs the app before generating the manifest, then the uninstaller, installer and portable executable. Exercises diagnostics and software capture from the ZIP. |
+| [Social Stream Ninja](https://github.com/steveseguin/ssn_app/actions/workflows/windows-sign.yml) | `main` | Builds the x64 installer and portable app. Keeps the updater's separate RSA signature and verifies the block map and metadata for numbered builds. Publish only through the existing Social Stream release process. |
+| [Electron Capture](https://github.com/steveseguin/electroncapture/actions/workflows/windows-sign.yml) | `master` | Choose `win32` for standard x64, `win11` for Windows 11 x64 or `win-arm64` for ARM64. Run once per target. Checks the installer payload and launches the portable app. |
+| [VDO.Ninja Webcam](https://github.com/steveseguin/mobile_help_page/actions/workflows/windows-sign.yml) | `main` | Signs the companion, camera DLL, frame helper, installer and uninstaller. Checks installation, camera registration, app startup and cleanup. Verify real USB video separately. |
+
+Wait for the **verify** job to pass before using **signed-windows**. GitHub retains the artifact for seven days. Each run creates a candidate only. It does not tag, upload release assets or replace existing release workflows.
+
+These workflows pin [the shared Windows signing action](../.github/actions/windows-signing/action.yml) to a specific Studio commit. When changing the client or profile, review and update that commit reference in each workflow. The action supplies `WINDOWS_SIGNER` for packagers that need to sign intermediate binaries. Only the protected job has permission to request an Azure identity.
+
 #### Adapting the workflow to another Windows app
 
 1. Create a dedicated, protected signing environment in the app's repository. Check that the required reviewer and release branch restrictions are effective before connecting Azure.
