@@ -63,7 +63,7 @@ if __name__ == '__main__':
     parser.add_argument('--previous-setup', type=Path, required=True)
     parser.add_argument('--package', type=Path, required=True)
     parser.add_argument('--setup', type=Path, required=True)
-    parser.add_argument('--version', default='0.10.0')
+    parser.add_argument('--version', default='0.10.1')
     args = parser.parse_args()
     key = r'Software\VideoMixer'
     uninstall = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\VideoMixer'

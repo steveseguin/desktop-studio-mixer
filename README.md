@@ -16,6 +16,8 @@ A Windows studio for live streams, podcasts, interviews and recordings. Mix came
 - **Stream and record:** independent local recording alongside VDO.Ninja, RTMP/RTMPS, SRT or WHIP output. Advanced destinations include RTSP, UDP and RIST.
 - **Local control** includes CLI, HTTP, headless operation and screenshots. Open **File > Local AI / MCP** to [connect an assistant](docs/mixer-automation.md#mcp) directly to Studio. No Node.js install is needed for MCP.
 
+**[0.10.1 for Windows](docs/mixer-0.10.1-release.md)** adds verified publisher signatures to the application and installer.
+
 ### New in [0.10.0](docs/mixer-0.10.0-release.md)
 
 - **[Show rundown](docs/mixer-guide.md#run-a-show-from-a-rundown)** lets you stage the next segment, check Preview and Take when ready. The clock tracks overtime without switching scenes.
