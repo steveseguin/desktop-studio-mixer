@@ -1,0 +1,40 @@
+name: Set up Windows signing
+description: Provide a timestamped, verified SignTool callback for the protected Windows packaging job.
+inputs:
+  client-id:
+    description: Azure identity for this repository's signing environment
+    required: true
+  tenant-id:
+    description: Azure tenant
+    required: true
+  subscription-id:
+    description: Azure subscription
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare pinned Artifact Signing client
+      shell: pwsh
+      run: |
+        $client = Join-Path $env:RUNNER_TEMP 'signing-client'
+        New-Item -ItemType Directory -Path $client | Out-Null
+        $zip = Join-Path $client 'client.zip'
+        Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.151/microsoft.artifactsigning.client.1.0.151.nupkg' -OutFile $zip
+        if ((Get-FileHash $zip).Hash -ne '35375A4BC4E1102DA729FC3D8D9925F774C3BAAE6B8B7FF6398D948CA9AB0D8A') {
+          throw 'Unexpected signing client digest'
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $client -Force
+        @{
+          Endpoint = 'https://eus.codesigning.azure.net/'
+          CodeSigningAccountName = 'steveseguinsigning'
+          CertificateProfileName = 'windows-public'
+          ExcludeCredentials = @('EnvironmentCredential','WorkloadIdentityCredential','ManagedIdentityCredential',
+            'SharedTokenCacheCredential','VisualStudioCredential','VisualStudioCodeCredential',
+            'AzurePowerShellCredential','AzureDeveloperCliCredential','InteractiveBrowserCredential')
+        } | ConvertTo-Json | Set-Content "$client/metadata.json" -Encoding utf8
+        "WINDOWS_SIGNER=$env:GITHUB_ACTION_PATH\sign.ps1" >> $env:GITHUB_ENV
+    - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
