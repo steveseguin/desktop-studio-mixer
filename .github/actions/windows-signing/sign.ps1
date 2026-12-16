@@ -18,7 +18,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or [IO.Path]::GetExtension($Path) -notin '.e
 }
 $client = Join-Path $env:RUNNER_TEMP 'signing-client'
 $sign = Join-Path $PSScriptRoot '../../../native-qt/qa/sign-azure-artifact.ps1'
-$env:AZURE_TOKEN_CREDENTIALS = 'AzureCliCredential'
+# This client selects Azure CLI via metadata.json. Its bundled Azure.Identity
+# rejects individual credential names in AZURE_TOKEN_CREDENTIALS.
 & $sign -Path $Path -MetadataFile "$client/metadata.json" -DlibPath "$client/bin/x64/Azure.CodeSigning.Dlib.dll"
 $signature = Get-AuthenticodeSignature -LiteralPath $Path
 if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
