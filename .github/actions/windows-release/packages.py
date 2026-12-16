@@ -188,7 +188,9 @@ def validate_files(files, nested):
                 shutil.copyfileobj(source, out, 1024**2)
         if (files / leaf).exists():
             require(sha256(dest) == sha256(files / leaf), f"ZIP payload differs: {leaf}")
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
+    # Keep the runner's PowerShell 7 module path compatible with the signature cmdlet.
+    shell = shutil.which("pwsh.exe") or "powershell.exe"
+    subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", r"""
         $ErrorActionPreference = 'Stop'
         $binaries = @(Get-ChildItem -LiteralPath . -File)
         if (!$binaries.Count) { throw 'Expected signed Windows files' }
