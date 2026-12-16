@@ -1,0 +1,107 @@
+name: Build and sign Desktop Studio
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-windows-signing
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'steveseguin/desktop-studio-mixer' && github.ref == 'refs/heads/main' && github.actor == 'steveseguin'
+    runs-on: windows-2025
+    timeout-minutes: 50
+    outputs:
+      digest: ${{ steps.compile.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.10.0'
+          arch: win64_msvc2022_64
+          archives: qtbase
+      - name: Compile from the selected main commit
+        id: compile
+        shell: powershell
+        run: |
+          $env:VCPKG_ROOT = "$env:RUNNER_TEMP\no-vcpkg"
+          $env:CMAKE_PREFIX_PATH = $env:QT_ROOT_DIR
+          .\native-qt\build-mixer.ps1 -Jobs 4
+          $exe = 'native-qt/build-mixer/bin/desktop-studio.exe'
+          if ((Get-AuthenticodeSignature $exe).Status -ne 'NotSigned') { throw 'Expected a new, unsigned binary.' }
+          $hash = (Get-FileHash $exe).Hash
+          "digest=$hash" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "Review commit $env:GITHUB_SHA and unsigned desktop-studio.exe SHA-256 $hash before approving signing." | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiled-studio
+          path: native-qt/build-mixer/bin/desktop-studio.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 25
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-studio
+          path: compiled
+      - name: Verify the selected executable and restore the pinned runtime
+        env:
+          EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          if ((Get-FileHash compiled/desktop-studio.exe).Hash -ne $env:EXPECTED_DIGEST) { throw 'Build artifact changed.' }
+          ./native-qt/qa/prepare-hosted-package.ps1
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the new Studio executable
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: steveseguinsigning
+          certificate-profile-name: windows-public
+          files: ${{ github.workspace }}\desktop-studio-portable\desktop-studio.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com/
+          timestamp-digest: SHA256
+      - name: Verify the app and package the signed payload
+        run: |
+          ./native-qt/qa/package-hosted-release.ps1 -Stage Package
+      - name: Sign the installer
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: steveseguinsigning
+          certificate-profile-name: windows-public
+          files: ${{ github.workspace }}\release\desktop-studio-${{ env.STUDIO_VERSION }}-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com/
+          timestamp-digest: SHA256
+      - name: Verify the installer, portable EXE and archive
+        run: |
+          ./native-qt/qa/package-hosted-release.ps1 -Stage Verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-studio-windows-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
