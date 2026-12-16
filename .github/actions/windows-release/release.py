@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import quote
+from urllib.request import Request, urlopen
 import zipfile
 
 from packages import prepare, sha256, require, validate_files
@@ -33,10 +34,15 @@ def request(repo, path, *, dest=None):
         with dest.open("xb") as out:
             subprocess.run(cmd, stdout=out, check=True)
         return
+    if path.endswith("/logs") and os.getenv("GH_TOKEN"):
+        # Read potentially coloured job logs as data only. The credential is for the API
+        # request alone and must never follow the redirect to the log download.
+        req = Request(f"https://api.github.com/repos/{OWNER}/{repo}/{path}")
+        req.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+        with urlopen(req, timeout=90) as response:
+            return response.read().decode("utf-8-sig", errors="replace")
     data = subprocess.check_output(cmd)
-    if path.endswith("/logs"):
-        return data.decode("utf-8-sig", errors="replace")
-    return json.loads(data)
+    return data.decode("utf-8-sig", errors="replace") if path.endswith("/logs") else json.loads(data)
 
 
 def checked_run(repo, run_id):
