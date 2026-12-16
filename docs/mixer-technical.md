@@ -101,6 +101,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File native-qt/build-mixer.ps1 -I
 
 This mode signs the application before archiving and the installer after NSIS runs. It requires both a trusted Windows signature and a timestamp. A failed Azure operation stops the build without trying the local certificate. Check both artifacts before publishing. The ZIP can already exist if installer signing fails.
 
+### Sign on GitHub
+
+1. Open [Build and sign Desktop Studio](https://github.com/steveseguin/desktop-studio-mixer/actions/workflows/windows-sign.yml). Select **Run workflow** on **main**. The owner starts the run manually. Pushing commits, publishing tags and opening pull requests cannot start this workflow.
+2. Review the run's commit, workflow changes and SHA-256 of the compiled executable. The build job uses a fresh hosted Windows runner without Azure permissions. Its unsigned executable is available for one day.
+3. On the run page choose **Review deployments**, check **windows-signing** and approve only the build you intended. Reject an unexpected request, even if the job name looks right.
+4. Download the signed artifact from the run summary within seven days. It contains the installer, portable ZIP and checksums. Run the packaged upgrade and rehearsal workflows below before publishing. The signing job has read-only repository access and leaves GitHub Releases untouched.
+
+The signing job takes the executable from the same run and checks its digest. It restores the pinned 0.10.1 runtime, including Qt 6.10.0, FFmpeg and Social Stream, then stages current documentation and MCP scripts. It signs the app, packages it and signs the installer. Update the dependency archive URL and digest in `native-qt/qa/prepare-hosted-package.ps1` when changing the runtime or chat payload. Keep the build's Qt version in sync with the packaged DLLs.
+
+The [GitHub environment](https://github.com/steveseguin/desktop-studio-mixer/settings/environments) is limited to the **main** branch with the repository owner as required reviewer and administrator bypass disabled. The owner can approve their own manual run. The Azure identity trusts that repository and environment through [GitHub OpenID Connect](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure). Its only grant is **Artifact Signing Certificate Profile Signer** on the public profile. The environment stores the Azure client, tenant and subscription identifiers. No signing key or client password is required.
+
+Any workflow admitted to that environment can request the same identity. Review all workflow and packaging changes before approving. To revoke signing, remove the managed identity's role assignment on the profile and its federated credential. Removing the environment alone can remove its approval protections.
+
+#### Adapting the workflow to another Windows app
+
+1. Create a dedicated, protected signing environment in the app's repository. Check that the required reviewer and release branch restrictions are effective before connecting Azure.
+2. Use a separate [user-assigned managed identity](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect) per repository. Federate GitHub's issuer with the exact [repository and environment subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims). Check the repository's immutable subject setting. Older repositories may use the name-only format. Keep the Azure audience `api://AzureADTokenExchange`.
+3. Assign the managed identity only the [signer role on the certificate profile](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles). Configure the environment's `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` to match it.
+4. Adapt the [workflow](../.github/workflows/windows-sign.yml) to the actual package. Compile without Azure access. Use `id-token: write` only in the reviewed job. Sign the app's own binaries before packaging, then sign installers and standalone executables. Generate update metadata, checksums and block maps after their target files have their final bytes. Preserve any separate application update signatures.
+5. Download a candidate, verify the publisher and timestamp, and exercise an upgrade from a previously shipped version. Keep publication separate from signing.
+
 ## Validation and provenance
 
 The Windows workflows under `native-qt/e2e` take `--package` pointing to the extracted Windows folder and a fresh `--report` outside the checkout. Run GUI workflows one at a time on an unlocked desktop. The creator workflow temporarily registers global shortcuts and moves the pointer. Close other instances that use those shortcuts.

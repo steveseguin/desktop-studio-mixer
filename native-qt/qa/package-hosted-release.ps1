@@ -25,6 +25,7 @@ if ($Stage -eq 'Package') {
     return
 }
 Confirm-StudioPublisher $setup
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $items = @($archive.Entries | Where-Object FullName -eq 'desktop-studio-portable/desktop-studio.exe')
