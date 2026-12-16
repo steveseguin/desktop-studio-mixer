@@ -116,7 +116,7 @@ Any workflow admitted to that environment can request the same identity. Review 
 
 #### Other Windows apps
 
-Open the app's **Build and sign Windows** workflow and select **Run workflow**. Review the commit and the SHA-256 of `input.zip` before approving **windows-signing**. The input expires after two days. If it expires, start a fresh build and review the new input.
+Open the app's **Build and sign Windows** workflow and select **Run workflow**. Review the commit and the SHA-256 of `input.zip` before approving **windows-signing**. Most inputs expire after two days. The VST3 workflow keeps its input for seven days so the matching host is available for verification. If the input expires before signing, start a fresh build and review the new input.
 
 | App | Branch | Packaging and checks |
 | --- | --- | --- |
@@ -124,10 +124,18 @@ Open the app's **Build and sign Windows** workflow and select **Run workflow**. 
 | [Social Stream Ninja](https://github.com/steveseguin/ssn_app/actions/workflows/windows-sign.yml) | `main` | Builds the x64 installer and portable app. Keeps the updater's separate RSA signature and verifies the block map and metadata for numbered builds. Publish only through the existing Social Stream release process. |
 | [Electron Capture](https://github.com/steveseguin/electroncapture/actions/workflows/windows-sign.yml) | `master` | Choose `win32` for standard x64, `win11` for Windows 11 x64 or `win-arm64` for ARM64. Run once per target. Checks the installer payload and launches the portable app. |
 | [VDO.Ninja Webcam](https://github.com/steveseguin/mobile_help_page/actions/workflows/windows-sign.yml) | `main` | Signs the companion, camera DLL, frame helper, installer and uninstaller. Checks installation, camera registration, app startup and cleanup. Verify real USB video separately. |
+| [Arcane Desktop](https://github.com/steveseguin/arcane-desktop/actions/workflows/windows-sign.yml) | `main` | Builds Desktop from source and repackages the pinned B70 and Xe-LPG 0.1.0 engines. Signs Arcane executables, helpers, uninstallers and both individual and combined installers. Leave the vendor runtime DLLs unchanged. |
+| [OBS plugin](https://github.com/steveseguin/ninja-obs-plugin/actions/workflows/windows-sign.yml) | `main` | Builds both Windows compatibility packages using the release matrix. The legacy and current modules require different OBS runtimes. |
+| [WebRTC VST3](https://github.com/steveseguin/Ninja-VST3-Plugin/actions/workflows/windows-sign.yml) | `main` | Signs the module inside the VST3 bundle and packages the same signed file in the installer and ZIP. The verification job uses the matching command-line host. |
+| [VDO Cable](https://github.com/steveseguin/vdocable/actions/workflows/windows-sign.yml) | `main` | Builds installer, portable and ZIP downloads. Stable filenames must match the versioned files byte for byte. |
+| [Chunkcast publisher](https://github.com/steveseguin/chunkcast-sdk/actions/workflows/windows-sign.yml) | `main` | Signs the x64 and ARM64 executables before archiving. Each Windows runner publishes an audio fixture to a local relay. |
+| [SSN Stream Deck plugin](https://github.com/steveseguin/ssn-streamdeck/actions/workflows/windows-sign.yml) | `main` | Signs the two reviewed Windows `node-datachannel` binaries. The packager checks every file after rebuilding the archive. Review new module hashes before updating the dependency. Include `[skip release]` in the push's head commit message to run normal checks without auto-publishing a build. |
 
-Wait for the **verify** job to pass before using **signed-windows**. GitHub retains the artifact for seven days. Each run creates a candidate only. It does not tag, upload release assets or replace existing release workflows.
+Wait for every **verify** job to pass before using **signed-windows**. A failed run can still have a downloadable artifact. GitHub retains the artifact for seven days. Each run creates a candidate only. It does not tag, upload release assets or replace existing release workflows.
 
-To recheck an Electron Capture download while the artifact is available, choose the same target and enter the original run's numeric ID in **verify_run**. This skips compilation and signing and checks the original downloads on a fresh runner. Leave that field empty to sign a new build.
+Where **verify_run** is available, choose the same target and enter the original run's numeric ID to recheck an existing artifact before it expires. Use the number after `/actions/runs/` in the run URL. This skips compilation and signing and checks the original downloads on a fresh runner. Leave that field empty to sign a new build.
+
+The [VDO.Ninja Stream Deck plugin](https://github.com/steveseguin/vdo-streamdeck/actions/workflows/plugin-build.yml) runs as JavaScript. Its workflow verifies the packaged contents, exercises the extracted plugin and creates a checksum. Review signing requirements if native code is added.
 
 These workflows pin [the shared Windows signing action](../.github/actions/windows-signing/action.yml) to a specific Studio commit. When changing the client or profile, review and update that commit reference in each workflow. The action supplies `WINDOWS_SIGNER` for packagers that need to sign intermediate binaries. Only the protected job has permission to request an Azure identity.
 
