@@ -135,7 +135,11 @@ Wait for every **verify** job to pass before using **signed-windows**. A failed 
 
 Where **verify_run** is available, choose the same target and enter the original run's numeric ID to recheck an existing artifact before it expires. Use the number after `/actions/runs/` in the run URL. This skips compilation and signing and checks the original downloads on a fresh runner. Leave that field empty to sign a new build.
 
-For **SSN Stream Deck**, include `[skip release]` in the push's head commit message to run the normal checks without auto-publishing a build. Set `build_number` in the signing workflow to the fourth component of the intended plugin version. For example, enter `26` for `0.2.6.26` when the source version is `0.2.6`. Leaving it blank produces a development candidate ending in `.0`. Check the version in the build summary before approving. The separate automatic release workflow still builds its own package.
+For **SSN Stream Deck**, pushes run verification only. Set `build_number` in the signing workflow to the fourth component of the intended plugin version. Leaving it blank produces a development candidate ending in `.0`. Check the version in the build summary before approving.
+
+For **SSN Desktop**, supply the full tested Social Stream beta commit in `social_stream_sha` for a numbered release. Keep the release itself in `steveseguin/social_stream`.
+
+Use [Prepare a signed Windows release](windows-release.md) to rehearse the exact verified files for any of these apps, including Studio. Leave the draft ID blank for a read-only run. Uploading to an existing draft requires separate approval. SSN Desktop produces a read-only handoff.
 
 The [VDO.Ninja Stream Deck plugin](https://github.com/steveseguin/vdo-streamdeck/actions/workflows/plugin-build.yml) runs as JavaScript. Its workflow verifies the packaged contents, exercises the extracted plugin and creates a checksum. Review signing requirements if native code is added.
 

@@ -1,6 +1,9 @@
 """Exercise release decisions locally. All GitHub operations are substituted."""
 import copy
 import hashlib
+import io
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,6 +125,20 @@ class Draft(unittest.TestCase):
             self.attach()
         self.assertEqual(self.calls, ["a.exe"])
 
+    def test_existing_tag_must_resolve_to_signed_commit(self):
+        read = release.request
+
+        def changed_tag(repo, path):
+            if path.startswith("git/matching-refs/"):
+                return [{"ref": "refs/tags/v1.0.1"}]
+            if path == "commits/refs/tags/v1.0.1":
+                return {"sha": "b" * 40}
+            return read(repo, path)
+
+        with patch.object(release, "request", changed_tag), self.assertRaises(ValueError):
+            self.attach()
+        self.assertFalse(self.calls)
+
     def test_bad_alias_and_checksum(self):
         (self.files / "app-1.2.3-setup.exe").write_bytes(b"one")
         (self.files / "app-setup.exe").write_bytes(b"two")
@@ -130,6 +147,37 @@ class Draft(unittest.TestCase):
         (self.files / "SHA256SUMS.txt").write_text("invalid")
         with self.assertRaises(ValueError):
             check_sums(self.files)
+
+
+class AssetTransfer(unittest.TestCase):
+    def test_http_contract_and_remote_digest(self):
+        plan = dict(draft_id="10", files={"app.exe": DIGEST})
+        expected = "/repos/steveseguin/game-capture/releases/10/assets?name=app.exe"
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, GH_TOKEN="fixture"), \
+                patch.object(release.http.client, "HTTPSConnection") as connection:
+            path = Path(folder) / "app.exe"
+            path.write_bytes(b"verified")
+            requests = []
+
+            def receive(method, url, *, body, headers):
+                requests.append((method, url, body.read(), headers["Content-Length"]))
+
+            client = connection.return_value
+            client.request.side_effect = receive
+            for code, digest in ((201, DIGEST), (201, "different"), (422, DIGEST)):
+                result = dict(name=path.name, state="uploaded", digest="sha256:" + digest)
+                response = io.BytesIO(json.dumps(result).encode())
+                response.status = code
+                client.getresponse.return_value = response
+                if code == 201 and digest == DIGEST:
+                    release.send_file(REPO, plan, path)
+                else:
+                    with self.assertRaises(ValueError):
+                        release.send_file(REPO, plan, path)
+                self.assertEqual(requests[-1], ("POST", expected, b"verified", "8"))
+                connection.assert_called_with("uploads.github.com", timeout=300)
+            self.assertEqual(len(requests), 3)
+            self.assertEqual(client.close.call_count, 3)
 
 
 if __name__ == "__main__":
