@@ -1,8 +1,9 @@
 # Single-file entry point for PowerShell, NSIS, Inno Setup and electron-builder.
 param([Parameter(Mandatory, Position=0)][string]$Path, [switch]$NsisUninstaller)
 $ErrorActionPreference = 'Stop'
-if ($NsisUninstaller) {
-    # makensis can supply a .tmp path. SignTool needs the PE file extension.
+if ($NsisUninstaller -or [IO.Path]::GetFileName($Path) -eq 'uninst.e32.tmp') {
+    # NSIS and Inno Setup stage the uninstaller under a temporary name.
+    # SignTool needs the PE file extension. Only copy back a verified EXE.
     $exe = Join-Path $env:RUNNER_TEMP ("uninstaller-" + [guid]::NewGuid() + ".exe")
     Copy-Item -LiteralPath $Path -Destination $exe
     try {
