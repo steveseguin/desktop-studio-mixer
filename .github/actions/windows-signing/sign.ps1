@@ -14,7 +14,7 @@ if ($NsisUninstaller -or [IO.Path]::GetFileName($Path) -eq 'uninst.e32.tmp') {
     }
     return
 }
-if ($env:GITHUB_ACTIONS -ne 'true' -or [IO.Path]::GetExtension($Path) -notin '.exe','.dll') {
+if ($env:GITHUB_ACTIONS -ne 'true' -or [IO.Path]::GetExtension($Path) -notin '.exe','.dll','.vst3','.node') {
     throw 'Expected a Windows binary on the signing runner.'
 }
 $client = Join-Path $env:RUNNER_TEMP 'signing-client'
