@@ -1,0 +1,13 @@
+name: Prepare verified Windows downloads
+description: Check the original signing run and files, then rehearse or attach to an existing draft.
+outputs:
+  digest:
+    description: SHA-256 binding the file list and target to the reviewed plan
+    value: ${{ steps.prepare.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Validate signing, archive, Windows signatures and target
+      id: prepare
+      shell: pwsh
+      run: python -B "$env:GITHUB_ACTION_PATH/release.py"
